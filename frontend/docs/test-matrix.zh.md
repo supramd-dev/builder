@@ -521,19 +521,22 @@ GitHub Actions:`only:` 按事件分组,所以 push 和 merge_request 可以
 
 ### 被过滤掉的阶段长什么样
 
-它**不属于这次派发的任务图**:不运行、不算失败、也不算跳过。矩阵单元
-格显示「—」,和「入口根本没定义这个阶段」看起来一样,只有那次派发的
-任务页会说明原因:
+阶段**仍然留在这次派发的任务图里**,但状态是 **`ignored`**(⇢):它永远
+不会被调度,所以没有日志、没有自己的运行,但矩阵单元格和任务页面都会
+显示它 —— 原因在单元格的提示和该阶段那一行里:
 
-> Not run — filtered by `only:` for this dispatch:
-> **regression** — filtered: only push to master, develop; this is a push
-> to feature/x
+> ⇢ ignored — filtered: only push to master, develop; this is a push to
+> feature/x
 
-给 `build` 加过滤会把它后面的阶段(unit、performance、regression)一
-起带走,并说明原因 —— 否则它们会在一棵没人构建过的代码树上跑。如果一
-个入口的所有阶段都被过滤掉,这个入口这次就不派发任何东西:webhook 响
-应里记为 `entriesNothingToRun`,提交行上也会写明,免得矩阵里一片空白
-无从解释。
+`ignored` 和 `cancelled` 一样不是对代码的判定:这个阶段本来就不该在这
+次事件里跑。而**被 ignored 挡住的下游阶段是 `skipped`**,不是
+ignored —— 它们本来是要跑的,只是它依赖的那一步没跑 —— 并带着同样的
+原因。给 `build` 加过滤时下游就是这样表现的:build 是 `ignored`,
+unit/performance/regression 是 `skipped`。
+
+`ignored` 阶段没有运行,所以点它的单元格打开的是该阶段的任务页(完整
+原因在那里,图上也把它显示为灰掉的节点)。所有阶段都被 ignored 的提
+交仍然是一次正常派发:每个格子都写着 `ignored`,各自解释自己。
 
 ### 手动派发
 

@@ -245,6 +245,12 @@ a.nav-link, a.brand, a.btn {
   color: var(--muted) !important;
 }
 
+/* A stage filtered out by md-builder.yaml's `only:` (see status.ts). */
+.text-ignored {
+  color: var(--muted) !important;
+  font-style: italic;
+}
+
 .text-run {
   color: var(--link) !important;
 }
@@ -1070,6 +1076,15 @@ a.dash-st:hover {
 .dash-st-cancel {
   color: var(--muted);
   font-style: italic;
+}
+
+/* A stage md-builder.yaml's `only:` filter kept out of this dispatch: also not
+   a verdict, and dimmer than cancelled — the stage was never meant to run
+   here, so it should recede rather than draw the eye. */
+.dash-st-ignored {
+  color: var(--muted);
+  font-style: italic;
+  opacity: 0.8;
 }
 
 .dash-st-run {

@@ -18,15 +18,11 @@ import (
 
 // DispatchResult summarizes a dispatch run.
 type DispatchResult struct {
-	TasksCreated   int // number of task graphs (roots) created/requeued
-	SubtasksTotal  int // total sub-task nodes across graphs
-	EntriesSkipped int // entries with no matching environment
-	// EntriesNothingToRun counts entries whose stages the yaml's filters all
-	// kept out for this dispatch: they matched an environment, but nothing of
-	// theirs is scheduled for this event or branch (see filter.go).
-	EntriesNothingToRun int
-	CommitCreated       bool // the commit row was newly inserted (false = deduplicated)
-	Cancelled           int  // graphs of the earlier recordings of this revision dropped by the site's fork-cancel policy
+	TasksCreated   int  // number of task graphs (roots) created/requeued
+	SubtasksTotal  int  // total sub-task nodes across graphs
+	EntriesSkipped int  // entries with no matching environment
+	CommitCreated  bool // the commit row was newly inserted (false = deduplicated)
+	Cancelled      int  // graphs of the earlier recordings of this revision dropped by the site's fork-cancel policy
 	// StagesFiltered counts the stages the yaml's filters kept out of the
 	// graphs this dispatch built (see filter.go): stages that would have run
 	// for another event or branch, not stages the yaml does not define.
@@ -286,15 +282,6 @@ func (s *Service) dispatchYAML(ctx context.Context, commit *store.Commit, trigge
 			continue
 		}
 		filtered, err := s.createGraph(commit, &entry, env, trigger, in)
-		if errors.Is(err, ErrNothingToRun) {
-			// The entry's stages are all scheduled for other events or branches:
-			// not a failure, and not an entry that matched no environment either
-			// — it is counted on its own so the matrix can tell "this commit
-			// runs nothing here" from "no machine matched".
-			res.EntriesNothingToRun++
-			res.StagesFiltered += filtered
-			continue
-		}
 		if err != nil {
 			res.Err = err
 			return res
@@ -333,12 +320,6 @@ func (s *Service) recordDispatchOutcome(commit *store.Commit, res *DispatchResul
 		// cells, and "no entry matched" is the answer to "why?".
 		msg = fmt.Sprintf("md-builder.yaml: no entry matched an enabled environment "+
 			"(all %d %s skipped)", res.EntriesSkipped, plural(res.EntriesSkipped, "entry", "entries"))
-	case res.TasksCreated == 0 && res.EntriesNothingToRun > 0:
-		// The stages exist but are scheduled for other events or branches: the
-		// reason is the schedule, not a broken yaml, and the row it leaves empty
-		// is correct — saying so beats leaving it unexplained.
-		msg = fmt.Sprintf("md-builder.yaml: every stage of the matched %s is filtered out for this dispatch "+
-			"(only: events/branches); nothing to run", plural(res.EntriesNothingToRun, "entry", "entries"))
 	}
 	if err := s.Store.SetCommitDispatchError(commit.ID, msg); err != nil {
 		log.Printf("runner: commit %d: record dispatch outcome: %v", commit.ID, err)
@@ -535,6 +516,7 @@ func (s *Service) persistGraph(commit *store.Commit, entry *MergedEntry, env *st
 			},
 			Deps:      g.Deps,
 			ParentKey: g.ParentKey,
+			Ignored:   g.Ignored,
 		}
 	}
 	if _, err := s.Store.UpsertTaskGraph(root, nodes); err != nil {

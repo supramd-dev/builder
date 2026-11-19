@@ -1,9 +1,7 @@
 package runner
 
 import (
-	"errors"
 	"fmt"
-	"strings"
 
 	"md-builder/server/store"
 )
@@ -65,7 +63,13 @@ type GraphTask struct {
 	// Window is the stage's scheduling window as the yaml spells it ("" =
 	// any time). It rides on the node row rather than in Config so the
 	// scheduler reads it straight off the claimed candidate.
-	Window    string
+	Window string
+	// Ignored, when set, is why the stage does not run in this dispatch: the
+	// yaml's `only:` filter does not cover it (see filter.go). The node is
+	// still part of the graph — the dashboard cell has to say why it is not
+	// running instead of looking like a stage the entry does not define — it
+	// is persisted in status ignored and never queued.
+	Ignored   string
 	Deps      []int64
 	ParentKey string // "" = the root
 }
@@ -80,13 +84,23 @@ type GraphTask struct {
 //
 // in is the event the dispatch came from, and decides which stages the entry's
 // filters keep (see filter.go); nil means "do not filter" — the manual dispatch
-// that types its own commands has no event. The notes returned name every stage
-// a filter kept out, so the task page can say why the graph is short.
+// that types its own commands has no event.
+//
+// A filtered stage is NOT dropped from the graph: it becomes a node in status
+// ignored, carrying the reason, so the matrix cell and the task page can both
+// say why it is not running instead of leaving a "—" that reads like a stage
+// the entry does not define. The returned notes name those stages, for the
+// callers that report a count.
 func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNote, error) {
 	if entry == nil {
 		return nil, nil, fmt.Errorf("no entry config")
 	}
 	decisions := decideStages(entry, in)
+	// ignored maps a stage kind to the reason its filter kept it out.
+	ignored := make(map[string]string, len(decisions.notes))
+	for _, n := range decisions.notes {
+		ignored[n.Stage] = n.Reason
+	}
 
 	var tasks []GraphTask
 
@@ -103,7 +117,7 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 	// stored so the executor can export env vars. Test stages depend on
 	// build when present, else on clone.
 	testDep := store.TaskSubPlaceholderBase + 0 // clone
-	if !entry.Build.Command.IsEmpty() && decisions.build {
+	if !entry.Build.Command.IsEmpty() {
 		buildJSON, err := marshalJSON(BuildStageConfig{
 			Command:     entry.Build.Command.Clean(),
 			Description: entry.Build.Description,
@@ -122,13 +136,14 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 			Description: entry.Build.Description,
 			Config:      buildJSON,
 			Window:      entry.Build.Window,
+			Ignored:     ignored[store.TaskKindBuild],
 			Deps:        []int64{store.TaskSubPlaceholderBase + 0},
 		})
 		testDep = store.TaskSubPlaceholderBase + 1 // build
 	}
 
-	// 2: unit — optional, and absent when a filter kept it (or the build) out.
-	if entry.Unit != nil && decisions.unit {
+	// 2: unit — optional.
+	if entry.Unit != nil {
 		cfg, err := marshalJSON(StageConfig{
 			Command:     entry.Unit.Command.Clean(),
 			Description: entry.Unit.Description,
@@ -147,6 +162,7 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 			Description: entry.Unit.Description,
 			Config:      cfg,
 			Window:      entry.Unit.Window,
+			Ignored:     ignored[store.TaskKindUnit],
 			Deps:        []int64{testDep},
 		})
 	}
@@ -155,7 +171,7 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 	// than joining the regression fan-out. Its window is the reason this stage
 	// exists as a kind of its own: a benchmark is load-sensitive, so the
 	// common case is a window that keeps it on the machines overnight.
-	if entry.Performance != nil && decisions.performance {
+	if entry.Performance != nil {
 		cfg, err := marshalJSON(StageConfig{
 			Command:     entry.Performance.Command.Clean(),
 			Description: entry.Performance.Description,
@@ -174,6 +190,7 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 			Description: entry.Performance.Description,
 			Config:      cfg,
 			Window:      entry.Performance.Window,
+			Ignored:     ignored[store.TaskKindPerformance],
 			Deps:        []int64{testDep},
 		})
 	}
@@ -182,7 +199,7 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 	// runs nothing): its status and counts are the cases' aggregate, and each
 	// case is a task of its own with its own log, attempt and artifacts — so
 	// the cases run in parallel and keep their history across dispatches.
-	if len(entry.Regression) > 0 && decisions.regression {
+	if len(entry.Regression) > 0 {
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindRegressionStage,
 			NodeKey:     RegressionStageKey,
@@ -192,7 +209,8 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 			// The container never runs, so its window is display only: it
 			// shows the entry's regression.window next to the stage, while
 			// each case carries the window it is actually scheduled by.
-			Window: regressionWindow(entry),
+			Window:  regressionWindow(entry),
+			Ignored: ignored[store.TaskKindRegressionStage],
 		})
 		seen := make(map[string]bool, len(entry.Regression))
 		for i := range entry.Regression {
@@ -224,36 +242,17 @@ func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNo
 				Description: c.Description,
 				Config:      cfg,
 				Window:      c.Window,
+				Ignored:     ignored[store.TaskKindRegressionStage],
 				Deps:        []int64{testDep},
 				ParentKey:   RegressionStageKey,
 			})
 		}
 	}
 	if len(tasks) == 1 {
-		// Only the clone is left. Either the entry defines no stage at all, or
-		// the filters kept every one of them out — the second is not a broken
-		// yaml but a schedule, so it gets its own error the dispatch path turns
-		// into "this entry does not run for this event", not a failure.
-		if len(decisions.notes) > 0 {
-			return nil, decisions.notes, fmt.Errorf("%w: %s", ErrNothingToRun,
-				strings.Join(noteReasons(decisions.notes), "; "))
-		}
-		return nil, nil, fmt.Errorf("entry defines no stages (unit/performance/regression/build)")
+		// Only the clone is left: the entry defines no stage at all. (Filters
+		// cannot produce this — a filtered stage keeps its node, in status
+		// ignored, precisely so the matrix can show it.)
+		return nil, decisions.notes, fmt.Errorf("entry defines no stages (unit/performance/regression/build)")
 	}
 	return tasks, decisions.notes, nil
-}
-
-// ErrNothingToRun reports that a graph has no stage left to execute: the entry
-// defines nothing, or its filters kept everything out for this dispatch. The
-// dispatch path skips such an entry rather than failing the run.
-var ErrNothingToRun = errors.New("no stage to run")
-
-// noteReasons joins the reasons of a set of stage notes, for a message that has
-// to fit on one line.
-func noteReasons(notes []StageNote) []string {
-	out := make([]string, 0, len(notes))
-	for _, n := range notes {
-		out = append(out, n.Stage+": "+n.Reason)
-	}
-	return out
 }

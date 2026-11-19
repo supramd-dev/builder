@@ -88,14 +88,18 @@ func TestDispatchFiltersStagesByEventAndBranch(t *testing.T) {
 		t.Fatalf("feature push: %d stages filtered, want 1 (the regression)", res.StagesFiltered)
 	}
 	root := rootOfCommit(t, env, feature.ID)
-	keys := nodeKeysOf(t, env, root.ID)
+	nodes := nodeStatusOf(t, env, root.ID)
 	for _, want := range []string{store.TaskKindBuild, store.TaskKindUnit} {
-		if !keys[want] {
-			t.Errorf("feature push: expected the %s node, got %v", want, keys)
+		if status, ok := nodes[want]; !ok || status == store.StatusIgnored {
+			t.Errorf("feature push: the %s should run, got %q (present: %v)", want, status, nodes)
 		}
 	}
-	if keys[store.TaskKindRegressionStage] || keys["regression:heat"] {
-		t.Errorf("feature push: the regression must be filtered out, got %v", keys)
+	// Filtered, not absent: the regression and its case are in the graph in
+	// status ignored.
+	for _, want := range []string{store.TaskKindRegressionStage, "regression:heat"} {
+		if status := nodes[want]; status != store.StatusIgnored {
+			t.Errorf("feature push: %s should be ignored, got %q (present: %v)", want, status, nodes)
+		}
 	}
 	// The reason is on the root snapshot, for the task page to render.
 	if notes := filteredStagesOf(root); len(notes) != 1 || notes[0].Stage != store.TaskKindRegressionStage {
@@ -114,9 +118,11 @@ func TestDispatchFiltersStagesByEventAndBranch(t *testing.T) {
 	if res.StagesFiltered != 0 {
 		t.Fatalf("master push: %d stages filtered, want none", res.StagesFiltered)
 	}
-	keys = nodeKeysOf(t, env, rootOfCommit(t, env, master.ID).ID)
-	if !keys[store.TaskKindRegressionStage] || !keys["regression:heat"] {
-		t.Fatalf("master push: the regression should run, got %v", keys)
+	nodes = nodeStatusOf(t, env, rootOfCommit(t, env, master.ID).ID)
+	for _, want := range []string{store.TaskKindRegressionStage, "regression:heat"} {
+		if status := nodes[want]; status == store.StatusIgnored {
+			t.Fatalf("master push: the regression should run, got %q (present: %v)", status, nodes)
+		}
 	}
 
 	// A merge request into master: the filter has no merge_request block, so the
@@ -132,9 +138,9 @@ func TestDispatchFiltersStagesByEventAndBranch(t *testing.T) {
 	if res.StagesFiltered != 1 {
 		t.Fatalf("merge request: %d stages filtered, want 1", res.StagesFiltered)
 	}
-	keys = nodeKeysOf(t, env, rootOfCommit(t, env, mr.ID).ID)
-	if keys[store.TaskKindRegressionStage] {
-		t.Fatalf("merge request: the regression is push-only and must not run, got %v", keys)
+	nodes = nodeStatusOf(t, env, rootOfCommit(t, env, mr.ID).ID)
+	if status := nodes[store.TaskKindRegressionStage]; status != store.StatusIgnored {
+		t.Fatalf("merge request: the regression is push-only and should be ignored, got %q (present: %v)", status, nodes)
 	}
 }
 
@@ -175,9 +181,9 @@ func TestDispatchWithoutEventRunsEverything(t *testing.T) {
 	if res.StagesFiltered != 0 {
 		t.Fatalf("%d stages filtered, want none", res.StagesFiltered)
 	}
-	keys := nodeKeysOf(t, env, rootOfCommit(t, env, sha.ID).ID)
-	if !keys[store.TaskKindRegressionStage] {
-		t.Fatalf("nothing to judge it by: the regression should run, got %v", keys)
+	nodes := nodeStatusOf(t, env, rootOfCommit(t, env, sha.ID).ID)
+	if status := nodes[store.TaskKindRegressionStage]; status == store.StatusIgnored {
+		t.Fatalf("nothing to judge it by: the regression should run, got %q", status)
 	}
 }
 
@@ -241,16 +247,19 @@ func rootOfCommit(t *testing.T, env dashboardTestEnv, commitID int64) *store.Tas
 	return &root
 }
 
-// nodeKeysOf returns the active node keys of a graph.
-func nodeKeysOf(t *testing.T, env dashboardTestEnv, rootID int64) map[string]bool {
+// nodeStatusOf returns the active nodes of a graph by node key, with the
+// status each ended up in — the difference between "the stage is in the graph
+// and ignored" and "the stage is not in the graph" is exactly what the filter
+// tests are about.
+func nodeStatusOf(t *testing.T, env dashboardTestEnv, rootID int64) map[string]string {
 	t.Helper()
 	nodes, err := env.server.Store.ListActiveNodes(rootID)
 	if err != nil {
 		t.Fatalf("nodes: %v", err)
 	}
-	out := make(map[string]bool, len(nodes))
+	out := make(map[string]string, len(nodes))
 	for i := range nodes {
-		out[nodes[i].NodeKey] = true
+		out[nodes[i].NodeKey] = nodes[i].Status
 	}
 	return out
 }

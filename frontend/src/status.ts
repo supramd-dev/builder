@@ -40,6 +40,10 @@ const STATUS_VIEWS: Record<string, StatusView> = {
   // (see api.CommitOverlapPolicy). It is not a verdict on the code, so it
   // gets neither the pass nor the fail mark: ⊘ reads as "dropped".
   cancelled: { cls: 'dash-st-cancel', textCls: 'text-cancel', word: 'cancel', mark: '⊘', text: '⊘ cancelled', live: false },
+  // ignored is md-builder.yaml's `only:` filter keeping a stage out of this
+  // dispatch (see runner.StageFilter). Like cancelled it is not a verdict on
+  // the code, and the mark says "not for this run": ⇢ reads as passed over.
+  ignored: { cls: 'dash-st-ignored', textCls: 'text-ignored', word: 'ignored', mark: '⇢', text: '⇢ ignored', live: false },
   running: { cls: 'dash-st-run', textCls: 'text-run', word: 'run', mark: '', text: 'running', live: true },
   pending: { cls: 'dash-st-pending', textCls: 'text-muted', word: 'pending', mark: '', text: '· pending', live: false },
 }

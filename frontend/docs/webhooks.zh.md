@@ -58,8 +58,8 @@ Merge request 事件在 `open`、`reopen` 和 `merge` 动作时派发
    掉过的图不计入 —— 这个数字说的是本次事件做了什么。当 yaml 的
    `only:` 块把某些阶段排除在本次事件之外时(例如只给 `master`/`develop`
    的回归出现在别的分支的推送里 —— 见[阶段过滤](#/docs/test-matrix)),
-   响应会带上 `stagesFiltered`;`entriesNothingToRun` 统计「所有阶段都被
-   滤掉、因此没有建图」的条目数。响应是给调用方
+   响应会带上 `stagesFiltered`(这些阶段仍留在图里,状态为 `ignored`)。
+   响应是给调用方
    (GitLab 的 webhook 日志)看的;同一条消息还会存到 commit 行上,
    因此响应早已消失之后,仪表板仍然能解释该 commit 的空列 —— 见下。
 

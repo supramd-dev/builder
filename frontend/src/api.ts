@@ -440,7 +440,7 @@ export interface RunCell {
   // "cancelled" is the site's repeated-commit policy dropping the stage: it
   // is not a verdict on the code but on the dispatch, and its summary says
   // which dispatch replaced it.
-  status: 'passed' | 'failed' | 'timeout' | 'running' | 'pending' | 'skipped' | 'cancelled'
+  status: 'passed' | 'failed' | 'timeout' | 'running' | 'pending' | 'skipped' | 'cancelled' | 'ignored'
   total: number
   passed: number
   failed: number
@@ -504,9 +504,6 @@ export interface ManualYAMLResult {
   commitCreated: boolean
   jobsCreated: number
   entriesSkipped: number
-  // entriesNothingToRun counts entries that matched an environment but had
-  // every stage filtered out for this dispatch (the yaml's only: blocks).
-  entriesNothingToRun: number
   // stagesFiltered counts the stages the yaml's filters kept out, and
   // filtersApplied says whether the filters were consulted at all — a run of a
   // commit id has no branch to judge by, so it runs everything.
@@ -643,7 +640,7 @@ export interface Run {
   // reports its outcome. "timeout" is the outcome of a stage whose command
   // outlived its timeout. "cancelled" is the attempt of a stage a newer
   // dispatch of its commit dropped (the fork_cancel policy).
-  status: 'passed' | 'failed' | 'timeout' | 'skipped' | 'pending' | 'running' | 'cancelled'
+  status: 'passed' | 'failed' | 'timeout' | 'skipped' | 'pending' | 'running' | 'cancelled' | 'ignored'
   // The task's summary line: the failure text, the skip reason, or what the
   // stage printed for MD-BUILDER-SUMMARY.
   summary: string
@@ -729,6 +726,8 @@ export function runArtifactsZipUrl(runId: number): string {
 // records it, and a container whose failures are all timeouts takes it too.
 // "cancelled" is the repeated-commit policy dropping unfinished work; a
 // container whose children include a cancelled one takes it as well.
+// "ignored" is md-builder.yaml's `only:` filter keeping a stage out of this
+// dispatch: the node is in the graph but was never meant to run here.
 export type TaskStatus =
   | 'pending'
   | 'running'
@@ -737,6 +736,7 @@ export type TaskStatus =
   | 'timeout'
   | 'skipped'
   | 'cancelled'
+  | 'ignored'
 
 // isTerminalStatus reports whether a status is final, i.e. can no longer
 // change: everything else (the two in-flight ones, and anything this build
@@ -753,7 +753,8 @@ export function isTerminalStatus(status: string): boolean {
     status === 'failed' ||
     status === 'timeout' ||
     status === 'skipped' ||
-    status === 'cancelled'
+    status === 'cancelled' ||
+    status === 'ignored'
   )
 }
 

@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -307,7 +306,7 @@ func TestBuildTaskGraphFiltersStages(t *testing.T) {
 	entry := filterEntry()
 	entry.RegressionOnly = &StageFilter{Push: &EventFilter{Branches: []string{"master"}}}
 
-	// A push to master: everything runs.
+	// A push to master: everything runs, nothing carries a reason.
 	tasks, notes, err := BuildTaskGraph(entry, &FilterInput{Event: FilterEventPush, Branch: "master"})
 	if err != nil {
 		t.Fatalf("master: %v", err)
@@ -320,15 +319,21 @@ func TestBuildTaskGraphFiltersStages(t *testing.T) {
 	if got := kindsOf(tasks); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("master: stages = %v, want %v", got, want)
 	}
+	for _, task := range tasks {
+		if task.Ignored != "" {
+			t.Fatalf("master: %s should not be ignored: %q", task.Kind, task.Ignored)
+		}
+	}
 
-	// A push to a feature branch: the regression (and its cases) is absent.
+	// A push to a feature branch: the regression and its cases are still in the
+	// graph, marked ignored with the reason — a filtered stage is shown, not
+	// dropped.
 	tasks, notes, err = BuildTaskGraph(entry, &FilterInput{Event: FilterEventPush, Branch: "feature/x"})
 	if err != nil {
 		t.Fatalf("feature: %v", err)
 	}
-	want = []string{store.TaskKindClone, store.TaskKindBuild, store.TaskKindUnit}
 	if got := kindsOf(tasks); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("feature: stages = %v, want %v", got, want)
+		t.Fatalf("feature: stages = %v, want the same five nodes", got)
 	}
 	if len(notes) != 1 || notes[0].Stage != store.TaskKindRegressionStage {
 		t.Fatalf("feature: notes = %+v", notes)
@@ -336,24 +341,31 @@ func TestBuildTaskGraphFiltersStages(t *testing.T) {
 	if !strings.Contains(notes[0].Reason, "feature/x") {
 		t.Fatalf("note should name the dispatch: %q", notes[0].Reason)
 	}
+	for _, task := range tasks {
+		switch task.Kind {
+		case store.TaskKindRegressionStage, store.TaskKindRegressionCase:
+			if task.Ignored != notes[0].Reason {
+				t.Fatalf("%s should carry the filter reason, got %q", task.Kind, task.Ignored)
+			}
+		default:
+			if task.Ignored != "" {
+				t.Fatalf("%s should run, got ignored %q", task.Kind, task.Ignored)
+			}
+		}
+	}
 }
 
-func TestBuildTaskGraphFilteredBuildTakesDependents(t *testing.T) {
+func TestBuildTaskGraphFilteredBuildMarksDependents(t *testing.T) {
 	entry := filterEntry()
 	entry.Build.Only = &StageFilter{Push: &EventFilter{Branches: []string{"master"}}}
+	entry.Performance = &EnvConfig{Command: CommandList{"./bench"}}
 
 	// A merge request: the build's filter has no merge_request block, so the
 	// build is out — and unit, performance and regression with it, because they
 	// would otherwise run against a tree nobody built.
-	entry.Performance = &EnvConfig{Command: CommandList{"./bench"}}
 	tasks, notes, err := BuildTaskGraph(entry, &FilterInput{Event: FilterEventMergeRequest, Branch: "master"})
-	// Four stages filtered leaves only the clone: nothing to run, so the graph
-	// is refused — with the notes still returned, so the caller can report why.
-	if !errors.Is(err, ErrNothingToRun) {
-		t.Fatalf("merge request: expected ErrNothingToRun, got %v", err)
-	}
-	if len(tasks) != 0 {
-		t.Fatalf("merge request: tasks = %v, want none", kindsOf(tasks))
+	if err != nil {
+		t.Fatalf("merge request: %v", err)
 	}
 	if len(notes) != 4 {
 		t.Fatalf("expected four notes (build, unit, performance, regression), got %+v", notes)
@@ -361,39 +373,73 @@ func TestBuildTaskGraphFilteredBuildTakesDependents(t *testing.T) {
 	if notes[0].Stage != store.TaskKindBuild || !strings.Contains(notes[0].Reason, "filtered:") {
 		t.Fatalf("build note = %+v", notes[0])
 	}
-	for _, n := range notes[1:] {
-		if !strings.Contains(n.Reason, "the build stage does not run") {
-			t.Fatalf("dependent %s should name the build as the cause: %q", n.Stage, n.Reason)
+	byKind := map[string]GraphTask{}
+	for _, task := range tasks {
+		byKind[task.Kind] = task
+	}
+	if byKind[store.TaskKindBuild].Ignored == "" {
+		t.Fatalf("the build should be ignored")
+	}
+	for _, kind := range []string{store.TaskKindUnit, store.TaskKindPerformance, store.TaskKindRegressionStage} {
+		if byKind[kind].Ignored == "" {
+			t.Fatalf("%s should be ignored with the build", kind)
 		}
+	}
+	// The reason of a dependent whose own filter DID allow it names the build,
+	// not itself: "not run: the build stage does not run ...".
+	if !strings.Contains(byKind[store.TaskKindUnit].Ignored, "the build stage does not run") {
+		t.Fatalf("unit reason = %q, want it to name the build", byKind[store.TaskKindUnit].Ignored)
+	}
+	// Every case of the ignored regression stage is ignored too.
+	for _, task := range tasks {
+		if task.Kind == store.TaskKindRegressionCase && task.Ignored == "" {
+			t.Fatalf("the regression case should be ignored with its stage")
+		}
+	}
+
+	// A stage whose own filter explained it keeps its own reason.
+	entry.Unit.Only = &StageFilter{Push: &EventFilter{Branches: []string{"master"}}}
+	tasks, notes, err = BuildTaskGraph(entry, &FilterInput{Event: FilterEventMergeRequest, Branch: "master"})
+	if err != nil {
+		t.Fatalf("merge request 2: %v", err)
+	}
+	for _, task := range tasks {
+		if task.Kind == store.TaskKindUnit && !strings.Contains(task.Ignored, "this is a merge request into master") {
+			t.Fatalf("unit should carry its own filter reason, got %q", task.Ignored)
+		}
+	}
+	if len(notes) != 4 {
+		t.Fatalf("notes = %+v", notes)
 	}
 }
 
 func TestBuildTaskGraphEveryStageFiltered(t *testing.T) {
 	entry := &MergedEntry{
 		Tags:    []string{"cpu"},
-		Build:   BuildConfig{Command: CommandList{"make"}},
+		Build:   BuildConfig{Command: CommandList{"make"}, Only: &StageFilter{Push: &EventFilter{Branches: []string{"master"}}}},
 		Unit:    &EnvConfig{Command: CommandList{"ctest"}, Only: &StageFilter{Push: &EventFilter{Branches: []string{"master"}}}},
 		Timeout: DefaultTimeoutSeconds,
 	}
-	// The build runs (no filter), the unit does not: a graph of just the clone
-	// and the build is fine, and the note explains the missing stage.
+	// Every stage is filtered, but the graph is still a graph: the nodes exist
+	// in status ignored, so the matrix shows three cells that explain
+	// themselves rather than three dashes.
 	tasks, notes, err := BuildTaskGraph(entry, &FilterInput{Event: FilterEventPush, Branch: "dev"})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if len(tasks) != 2 || len(notes) != 1 || notes[0].Stage != store.TaskKindUnit {
-		t.Fatalf("tasks = %v, notes = %+v", kindsOf(tasks), notes)
+	if len(notes) != 2 {
+		t.Fatalf("notes = %+v", notes)
 	}
-
-	// Everything filtered: an error that says so, instead of "the entry defines
-	// no stages" — which would send the operator looking for a yaml bug.
-	entry.Build.Only = &StageFilter{Push: &EventFilter{Branches: []string{"master"}}}
-	_, _, err = BuildTaskGraph(entry, &FilterInput{Event: FilterEventPush, Branch: "dev"})
-	if !errors.Is(err, ErrNothingToRun) {
-		t.Fatalf("expected ErrNothingToRun, got %v", err)
+	if len(tasks) != 3 {
+		t.Fatalf("tasks = %v, want clone + build + unit", kindsOf(tasks))
 	}
-	if !strings.Contains(err.Error(), "build") || !strings.Contains(err.Error(), "unit") {
-		t.Fatalf("the error should name the filtered stages, got %v", err)
+	if tasks[0].Ignored != "" {
+		t.Fatalf("the clone is never filtered: %q", tasks[0].Ignored)
+	}
+	for _, task := range tasks[1:] {
+		if task.Ignored == "" {
+			t.Fatalf("%s should be ignored", task.Kind)
+		}
 	}
 }
 

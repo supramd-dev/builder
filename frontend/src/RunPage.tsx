@@ -453,9 +453,6 @@ function YAMLTriggerSection({
           Dispatched {result.jobsCreated} task graph{result.jobsCreated === 1 ? '' : 's'} for{' '}
           <code>{result.commitSha.slice(0, 12)}</code>
           {result.entriesSkipped > 0 && <> ({result.entriesSkipped} entr{result.entriesSkipped === 1 ? 'y' : 'ies'} matched no environment)</>}
-          {result.entriesNothingToRun > 0 && (
-            <> ({result.entriesNothingToRun} matched a machine but had every stage filtered out)</>
-          )}
           {result.filtersApplied ? (
             result.stagesFiltered > 0 && (
               <> — {result.stagesFiltered} stage{result.stagesFiltered === 1 ? '' : 's'} filtered out by

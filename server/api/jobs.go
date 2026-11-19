@@ -312,9 +312,6 @@ func (s *Server) triggerManualYAML(w http.ResponseWriter, r *http.Request, user 
 		"commitCreated":  res.CommitCreated,
 		"jobsCreated":    res.TasksCreated,
 		"entriesSkipped": res.EntriesSkipped,
-		// Entries that matched an environment but had every stage filtered out
-		// for this dispatch: not a skip (a machine did match), not a failure.
-		"entriesNothingToRun": res.EntriesNothingToRun,
 		// Non-zero only under the fork-cancel policy: the graphs of the earlier
 		// recordings of this ref that this dispatch dropped.
 		"graphsCancelled": res.Cancelled,

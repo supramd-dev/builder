@@ -472,14 +472,14 @@ function GraphCanvas({
 }
 
 // FilteredStages lists the stages md-builder.yaml's `only:` blocks kept out of
-// this dispatch. Without it a graph that is short reads like a yaml that does
-// not define the stage — and the dashboard cell for it is an empty "—" either
-// way.
+// this dispatch. The nodes are in the graph (status ignored) and their own rows
+// carry the reason as a tooltip; this is the summary above them, so a graph
+// with several filtered stages explains itself in one place.
 function FilteredStages({ stages }: { stages: FilteredStage[] }) {
   return (
     <div className="task-filtered">
       <span className="task-filtered-head">
-        Not run — filtered by <code>only:</code> for this dispatch:
+        Ignored — filtered by <code>only:</code> for this dispatch:
       </span>
       <ul>
         {stages.map((s) => (

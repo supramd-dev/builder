@@ -1814,3 +1814,128 @@ func TestRestartClosesARunningAttemptOfARetiredNode(t *testing.T) {
 			runs[0].Status, runs[0].Summary, StatusSkipped, RetiredSummary)
 	}
 }
+
+// --- ignored stages (md-builder.yaml's only:) ---
+
+// graphNodesWithIgnored is the fixture graph with the build and everything
+// behind it marked ignored: what a dispatch whose filters exclude the build
+// persists (see runner.BuildTaskGraph).
+func graphNodesWithIgnored(commitID, envID int64) []TaskNode {
+	all := graphNodes(commitID, envID)
+	for i := range all {
+		if all[i].Task.NodeKey == TaskKindClone {
+			continue
+		}
+		all[i].Ignored = "filtered: only push to master; this is a push to feature/x"
+	}
+	return all
+}
+
+// TestIgnoredStagesCascade covers what an ignored node does in the store: it is
+// stored terminal, gets no attempt, and the stages behind it are skipped with
+// the same reason — so nothing is left queued on a graph that can never move.
+func TestIgnoredStagesCascade(t *testing.T) {
+	s := newTestTaskStore(t)
+	env, commit := newGraphFixture(t, s, "ignoredstages")
+	stored, err := s.UpsertTaskGraph(graphRoot(commit.ID, env.ID), graphNodesWithIgnored(commit.ID, env.ID))
+	if err != nil {
+		t.Fatalf("dispatch graph: %v", err)
+	}
+	const reason = "filtered: only push to master; this is a push to feature/x"
+
+	byKey := map[string]*Task{}
+	for _, n := range stored {
+		byKey[n.NodeKey] = n
+	}
+
+	// The ignored stages say so, and carry the filter's reason. The virtual
+	// regression container repeats the reason its cases share, prefixed with
+	// what it stands for.
+	for _, key := range []string{TaskKindBuild, TaskKindUnit, caseNodeKey("heat")} {
+		got := reloadTask(t, s, byKey[key].ID)
+		if got.Status != StatusIgnored {
+			t.Errorf("%s: status %q, want ignored", key, got.Status)
+		}
+		if got.Summary != reason {
+			t.Errorf("%s: summary %q, want the filter's reason", key, got.Summary)
+		}
+	}
+	stage := reloadTask(t, s, byKey[TaskKindRegressionStage].ID)
+	if stage.Status != StatusIgnored || !strings.Contains(stage.Summary, reason) {
+		t.Fatalf("regression: %q / %q", stage.Status, stage.Summary)
+	}
+	// No attempt was opened for an ignored node: there is nothing to run and
+	// nothing to report.
+	runs, err := s.ListTaskRuns(byKey[TaskKindBuild].ID)
+	if err != nil {
+		t.Fatalf("runs: %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("an ignored node should have no run, got %d", len(runs))
+	}
+
+	// The clone still runs, and the root reports the filtered graph minus what
+	// was never scheduled: build/unit/cases are counted skipped, nothing failed.
+	clone := reloadTask(t, s, byKey[TaskKindClone].ID)
+	if clone.Status != StatusPending {
+		t.Errorf("clone status %q, want pending", clone.Status)
+	}
+	root := reloadTask(t, s, byKey[TaskKindRoot].ID)
+	if root.Failed != 0 || root.Passed != 0 {
+		t.Errorf("root counts: %+v", root)
+	}
+	if root.Status != StatusPending {
+		t.Errorf("root status %q: the clone is still queued", root.Status)
+	}
+
+	// Nothing is claimable: the workers must not pick up an ignored node.
+	for i := 0; i < 3; i++ {
+		claimed, err := s.ClaimReadyTask()
+		if err != nil {
+			t.Fatalf("claim: %v", err)
+		}
+		if claimed == nil {
+			break
+		}
+		if claimed.Kind != TaskKindClone {
+			t.Fatalf("claimed %q, which should never be scheduled", claimed.Kind)
+		}
+		if _, err := s.FinishAttempt(claimed.ID, AttemptResult{Status: StatusPassed, Total: 1, Passed: 1}); err != nil {
+			t.Fatalf("finish clone: %v", err)
+		}
+	}
+	if got := reloadTask(t, s, byKey[TaskKindBuild].ID); got.Status != StatusIgnored {
+		t.Fatalf("the ignored build was claimed and changed state: %+v", got)
+	}
+}
+
+// TestIgnoredDependentsAreSkippedNotIgnored covers the case the two statuses
+// exist to tell apart: a stage blocked by an ignored upstream but not filtered
+// itself is skipped (it *would* have run), while the filtered node is ignored.
+func TestIgnoredDependentsAreSkippedNotIgnored(t *testing.T) {
+	s := newTestTaskStore(t)
+	env, commit := newGraphFixture(t, s, "ignoredcascade")
+	nodes := graphNodes(commit.ID, env.ID)
+	// Only the build is filtered; unit depends on it.
+	nodes[1].Ignored = "filtered: only push to master; this is a push to feature/x"
+	stored, err := s.UpsertTaskGraph(graphRoot(commit.ID, env.ID), nodes)
+	if err != nil {
+		t.Fatalf("dispatch graph: %v", err)
+	}
+	byKey := map[string]*Task{}
+	for _, n := range stored {
+		byKey[n.NodeKey] = n
+	}
+
+	build := reloadTask(t, s, byKey[TaskKindBuild].ID)
+	if build.Status != StatusIgnored {
+		t.Fatalf("build = %q, want ignored", build.Status)
+	}
+	unit := reloadTask(t, s, byKey[TaskKindUnit].ID)
+	if unit.Status != StatusSkipped {
+		t.Fatalf("unit = %q, want skipped (blocked by the ignored build)", unit.Status)
+	}
+	if !strings.Contains(unit.Summary, "only push to master") {
+		t.Fatalf("the skip should carry the filter's reason, got %q", unit.Summary)
+	}
+}

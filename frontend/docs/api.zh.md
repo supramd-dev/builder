@@ -21,7 +21,7 @@ git 推送一行**,最新在前,**每个测试环境一列**(站点级 —— �
 尝试;点击打开这次尝试的运行详情:逐用例结果(名称、状态、错误值、
 简短备注)、runner 写下的一段式摘要、日志与工件。状态词表整体沿用
 任务词表 —— `pending`、`running`、`passed`、`failed`、`timeout`、
-`skipped` ——
+`skipped`、`cancelled`、`ignored` ——
 因此上游失败(或自身被上报为 `skipped`)的阶段读作 `skipped`(原因在
 摘要里,日志中还有一行 `skipped: <原因>`),超出 yaml 给它的超时而被
 杀掉的阶段读作 `timeout`(摘要和日志写明这个时限,它后面的阶段照常按
@@ -395,7 +395,7 @@ ref 被解析(与手动派发相同的 `git ls-remote`)后,提交行**完全按 
 {
   "commitId": 7, "commitSha": "abc123…", "commitCreated": true,
   "jobsCreated": 2, "entriesSkipped": 0, "graphsCancelled": 0,
-  "entriesNothingToRun": 0, "stagesFiltered": 1, "filtersApplied": true
+  "stagesFiltered": 1, "filtersApplied": true
 }
 ```
 
@@ -405,8 +405,8 @@ ref 被解析(与手动派发相同的 `git ls-remote`)后,提交行**完全按 
   框控制它,**默认勾选**。不勾选则入口定义的每个阶段都跑。
 - 响应里的 `filtersApplied` 表示过滤究竟有没有参与判定:commit id 没有
   分支,此时不做过滤,该字段为 `false`。`stagesFiltered` 是被滤掉的阶
-  段数;`entriesNothingToRun` 是「匹配到了机器但所有阶段都被滤掉」的条
-  目数(这些条目不会创建任务图)。
+  段数 —— 这些节点仍留在图里,状态为 `ignored`(见
+  [阶段过滤](#/docs/test-matrix))。
 - 图标记 `trigger: 2`(手动 yaml)。默认的 `requeue` 策略下,重复触发
   同一 ref 会**复用同一批**图(按 commit+environment 定位)并以最新快照
   重建 —— yaml 或环境标签的修改会被采纳,矩阵不会多出新行;在

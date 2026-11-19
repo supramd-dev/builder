@@ -573,20 +573,25 @@ schedule them.
 
 ### What a filtered stage looks like
 
-It is **not part of that dispatch's task graph**: it does not run, it is
-not failed and it is not skipped. The dashboard cell reads "—", exactly
-as for a stage the entry does not define, and only that commit's task
-page says why:
+The stage stays in that dispatch's task graph, in its own status:
+**`ignored`** (⇢). It never runs and is never queued, so it has no log and
+no run of its own, but the matrix cell and the task page both show it —
+the reason is in the cell's tooltip and in the stage's row:
 
-> Not run — filtered by `only:` for this dispatch:
-> **regression** — filtered: only push to master, develop; this is a push
-> to feature/x
+> ⇢ ignored — filtered: only push to master, develop; this is a push to
+> feature/x
 
-A filter on `build` takes the stages behind it along (unit, performance,
-regression), and says so: they would otherwise run against a tree nobody
-built. If every stage of an entry is filtered out, nothing is dispatched
-for it — the webhook response reports it as `entriesNothingToRun` and the
-commit row explains the empty cells.
+`ignored` is not a verdict on the code, like `cancelled`: the stage was
+never meant to run for this event. A **stage behind an ignored one is
+`skipped`** instead of ignored — it *would* have run, the stage it needs
+did not — and it carries the same reason. That is how a filter on `build`
+takes unit, performance and regression along: they read `skipped`, the
+build reads `ignored`.
+
+An `ignored` stage has no run, so its cell opens the stage's task page
+instead of a run (the reason is there in full, and the graph shows the
+stage greyed out). A commit whose every stage is ignored is a normal
+dispatch: the cells say `ignored` and each explains itself.
 
 ### Manual dispatches
 

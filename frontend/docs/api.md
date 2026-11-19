@@ -27,8 +27,8 @@ timestamps are those of the node's latest attempt, and clicking it opens
 that attempt's run detail: the per-case results (name, status, error
 value, short note), the one-paragraph summary the runner wrote, the log
 and the artifacts. The vocabulary is the task vocabulary throughout —
-`pending`, `running`, `passed`, `failed`, `timeout`, `skipped` — so a
-stage whose
+`pending`, `running`, `passed`, `failed`, `timeout`, `skipped`,
+`cancelled`, `ignored` — so a stage whose
 upstream failed (or was itself reported `skipped`) reads `skipped` (the
 reason is in its summary, and its log holds the single line
 `skipped: <reason>`), a stage that outlived the timeout the yaml gave it
@@ -475,7 +475,7 @@ parsed, and one graph per matching environment created:
 {
   "commitId": 7, "commitSha": "abc123…", "commitCreated": true,
   "jobsCreated": 2, "entriesSkipped": 0, "graphsCancelled": 0,
-  "entriesNothingToRun": 0, "stagesFiltered": 1, "filtersApplied": true
+  "stagesFiltered": 1, "filtersApplied": true
 }
 ```
 
@@ -487,9 +487,9 @@ parsed, and one graph per matching environment created:
   defines runs.
 - `filtersApplied` in the response echoes whether the filters were
   consulted: a commit id names no branch, so nothing is filtered then and
-  this reads `false`. `stagesFiltered` counts the stages kept out;
-  `entriesNothingToRun` counts entries that matched a machine but had
-  every stage filtered out (no graph is created for them).
+  this reads `false`. `stagesFiltered` counts the stages kept out — those
+  nodes are in the graph in status `ignored` (see [Stage
+  filters](#/docs/test-matrix)).
 - Graphs are marked `trigger: 2` (manual yaml). Under the default
   `requeue` policy, re-triggering the same ref requeues the **same**
   graphs (keyed by commit+environment) with fresh snapshots — yaml or

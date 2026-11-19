@@ -76,8 +76,8 @@ func TestManualYAMLApplyFilters(t *testing.T) {
 	}
 	detailEnv := dashboardTestEnv{server: apiServer, mux: mux, cookie: cookie}
 	root := rootOfCommit(t, detailEnv, featureCommit.ID)
-	if keys := nodeKeysOf(t, detailEnv, root.ID); !keys[store.TaskKindRegressionStage] {
-		t.Fatalf("without the flag the regression must run, got %v", keys)
+	if status := nodeStatusOf(t, detailEnv, root.ID)[store.TaskKindRegressionStage]; status == store.StatusIgnored {
+		t.Fatalf("without the flag the regression must run, got %q", status)
 	}
 
 	// With the flag: the feature branch is a push to feature/x, so the

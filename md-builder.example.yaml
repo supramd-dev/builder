@@ -205,15 +205,16 @@ presets:
 #   * an event block with no branches/tags is a parse error — it matches
 #     nothing, which is never what was meant.
 #
-# A stage the filter keeps out is NOT part of that dispatch's task graph:
-# it does not run, it is not a failure, and it leaves the matrix cell
-# empty ("—"), the same reading as a stage the entry does not define. The
-# task page of that dispatch lists what was filtered and why. Counts:
-# the webhook response's `stagesFiltered`, and `entriesNothingToRun` when
-# an entry matched a machine but every stage of it was filtered out.
+# A stage the filter keeps out stays in the task graph with the status
+# "ignored" (⇢): it never runs, it is not a failure, and the matrix cell
+# and task page carry the reason ("filtered: only push to master,
+# develop; this is a push to feature/x"). A stage BEHIND an ignored one
+# is "skipped" instead — it would have run, the stage it needs did not.
+# The webhook response counts them as `stagesFiltered`.
 #
-# A filter on `build` takes the stages behind it along: they would
-# otherwise run against a tree nobody built.
+# A filter on `build` therefore takes the stages behind it along (they
+# read skipped, the build reads ignored): otherwise they would run
+# against a tree nobody built.
 #
 # Manual dispatches: the "Test yaml matrix" button on the Run page has a
 # "Respect the yaml's stage filters" checkbox, ON by default — the ref is

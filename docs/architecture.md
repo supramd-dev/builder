@@ -871,11 +871,13 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
 - **阶段过滤**（`runner/filter.go`）：条目的每个阶段都可以带 `only:`（按事件
   分组的 `branches` / `tags` 通配模式，写法学 GitHub Actions）。派发时先算出
   事件上下文（push 的分支、tag 推送的 tag、merge request 的**目标分支**；
-  没有上下文就不过滤），不匹配的阶段**根本不进图**——不是 skipped，而是不存
-  在，矩阵单元格显示"—"。它连 build 一起被滤掉时，下游三个阶段一并滤掉，理由
-  写明"build 不跑"。被滤掉的阶段记在根快照的 `RootConfig.Filtered` 里，任务页
-  据此说明原因；一个条目所有阶段都被滤掉时抛 `ErrNothingToRun`，派发只计入
-  `EntriesNothingToRun`，不算失败。
+  没有上下文就不过滤）。不匹配的阶段**仍在图里，状态为 `ignored`**：不调度、
+  不开尝试、没有运行，但矩阵单元格和任务页都显示它并给出原因（"filtered: only
+  push to master; this is a push to feature/x"）。它后面的阶段是 `skipped`
+  ——它们本来要跑，只是依赖的那步没跑——并带上同样的原因，这条级联由
+  `skipBehindIgnoredTx` 在落库的同一个事务里完成（复用失败级联的 `blockedTx`
+  + `skipTasksTx`）。被滤掉的阶段同时记在根快照的 `RootConfig.Filtered` 里，
+  任务页据此做一个汇总说明。
 - **建图**（`runner/graph.go:78`）：`clone` 恒为 0 号节点；`build` 可选（命令为
   空则不建）；`unit` 与 `performance` 是**兄弟节点**，都依赖 build（没有 build
   时依赖 clone）；`regression` 是虚拟容器，其下每个用例一个节点。依赖用
@@ -1077,6 +1079,6 @@ cd frontend && npx tsc -b --force && npm test && npm run build && npm run lint
 | 运行 | `TestRun` | 一次尝试的执行记录，日志挂在它身上 |
 | 工件 | `TestArtifact` | 运行产出的文件：`results` / `log` / `series` / `file` |
 | 调度时间段 | `Task.Window` | 只允许在此区间内开始执行；空 = 任意时间 |
-| 阶段过滤 | `runner.StageFilter` | yaml 的 `only:`：该阶段对哪些事件、哪些分支运行；不匹配就不进图 |
+| 阶段过滤 | `runner.StageFilter` | yaml 的 `only:`：该阶段对哪些事件、哪些分支运行；不匹配则节点留在图里、状态 `ignored`，下游 `skipped` |
 | 退休 | `Task.Retired` | 当前 yaml 已不定义该节点，只留历史 |
 | 重复提交策略 | `duplicate_commit_policy` | 同一个 revision 再次到达时：requeue / fork / fork_cancel |
