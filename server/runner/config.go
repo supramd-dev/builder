@@ -775,6 +775,12 @@ func resolveStageTimeout(sec int, entry *MergedEntry) int {
 	return t
 }
 
+// ResolveStageTimeout is the exported form of resolveStageTimeout: a stage's
+// own timeout, else the entry/defaults one, else the package default, capped
+// at the hard maximum. The local `run` subcommand builds its stage list
+// outside this package and needs the same answer the runner gives.
+func ResolveStageTimeout(sec int, entry *MergedEntry) int { return resolveStageTimeout(sec, entry) }
+
 // normalizeTagList trims, lowercases and dedups entry tags.
 func normalizeTagList(tags []string) []string {
 	seen := map[string]bool{}

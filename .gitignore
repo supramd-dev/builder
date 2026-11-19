@@ -37,3 +37,6 @@ frontend/.vite/
 private/
 
 .claude/
+
+# Output of `md-builder run` (a local matrix-entry run)
+.md-builder-run/

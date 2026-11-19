@@ -207,6 +207,32 @@ supported):
 export MD_BUILDER_DSN='postgres://user:pass@localhost:5432/mdbuilder?sslmode=disable'
 ```
 
+## Running a matrix entry locally
+
+`md-builder run` runs one entry of a `md-builder.yaml` on the machine you are
+on — no server, no database, no SSH, no clone. Start it from a directory that
+already holds the code and the yaml (the clone is taken as done):
+
+```sh
+cd /path/to/checked-out/code
+md-builder run                       # asks which entry, runs it
+md-builder run -entry cpu,mpi        # a named entry, no prompt
+md-builder run -list                 # show the entries and exit
+md-builder run -stage unit,regression -artifacts /tmp/out
+```
+
+The stages run with the runner's own script generator, so the commands see
+exactly what they would see on a registered environment: the same `MD_*`
+variables (`MD_CODE_DIR` is the directory, `MD_TASK_DIR` the artifact
+directory), the entry's `env` and `variables`, the same workdir semantics and
+the same per-command `timeout` wrapper. A stage behind a failing one is
+skipped; `-keep-going` runs the independent ones anyway.
+
+Artifacts land in `.md-builder-run/artifacts/<stage>/` by default (`-artifacts`
+moves them, `-stage` limits which stages run). Each stage gets its own
+directory — its command output in `output.log`, plus every file the yaml lists
+under `artifacts` — so re-running a stage overwrites its own output only.
+
 ## Demo data
 
 To see the dashboard populated without a real GitLab or test runner:

@@ -47,7 +47,7 @@ md-builder 是一个面向科学计算软件（分子动力学之类）的测试
 一个二进制、两条路：
 
 - `md-builder`（无子命令）—— 起 HTTP 服务，同时内部起 runner 工作池；
-- `md-builder adduser | seed | …` —— CLI 子命令，用完即退。
+- `md-builder adduser | seed | run | …` —— CLI 子命令，用完即退。
 
 两条路共用同一套配置加载和同一个 store（见 §3.1）。HTTP 服务和 runner 池在
 同一进程里，但**调度状态不放在内存里**：谁可以跑、跑到哪一步，都以数据库里的
@@ -67,6 +67,7 @@ md-builder/
 │   ├── main.go           入口：子命令分发、配置加载、启动 HTTP 与 runner
 │   ├── adduser.go        CLI: 建账号（唯一的建管理员途径）
 │   ├── seed.go           CLI: 灌演示数据
+│   ├── run.go            CLI: 在本机跑一个矩阵条目（`run` 子命令，不起服务）
 │   ├── terminal.go       从 TTY 读密码（不回显）
 │   ├── config/           服务端配置（文件 + MD_BUILDER_* 环境变量）
 │   ├── store/            GORM 模型与查询：账号、会话、环境、站点配置、
@@ -128,7 +129,7 @@ mount，Linux 下需要 `chown 10001:10001`，否则 SQLite 文件建不出来�
 
 ### 3.1 启动顺序与配置
 
-入口 `server/main.go`：`os.Args[1]` 是子命令，`adduser` / `seed` 各有自己的
+入口 `server/main.go`：`os.Args[1]` 是子命令，`adduser` / `seed` / `run` 各有自己的
 实现，**其余一律当作"起服务"**。服务路径的启动顺序是有讲究的
 （`server/main.go:161`）：
 
@@ -900,6 +901,17 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
   分支名当作不可变的提交标识。
 
 手动派发**不豁免任何规则**：时间段照样生效，依赖关系照样生效。
+
+**第三条路：本机跑**（`md-builder run`，`server/run.go`）。它不经过 API、数据库、
+SSH 和对象存储，也不需要 clone——启动目录里已经有代码和 `md-builder.yaml`。它复用
+的是"不能漂移"的那部分：`runner.ParseConfig` 解析（同样的严格解码、默认值合并、
+校验），`runner.BuildTaskGraph` 决定的阶段顺序与依赖边，以及每个阶段都由
+`runner.BuildStageScript` 生成脚本（同样的导言、`MD_*`、workdir 语义、每条命令一层
+`timeout`）。换掉的只有传输：`os/exec` 跑 bash，而不是 SSH 到环境机；工件落到本地
+目录（每个阶段一个子目录，含 `output.log` 与 `artifacts` 列出的文件），而不是对象
+存储。失败级联、`build` 作为测试阶段的门、以及 `stage` 过滤都与图一致；唯一的差别
+是回归用例串行而非并行。没有 `timeout` 命令的机器（macOS 默认）会被加一层 shell
+函数垫片并警告一次，而不是让阶段静默失去超时。
 
 ### 7.3 一个节点的一生
 

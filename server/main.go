@@ -1,7 +1,7 @@
 // md-builder is the backend server for the md-builder scientific computing
 // test platform. It hosts the frontend assets, serves the JSON API, and
-// provides CLI subcommands (adduser, seed) for user management and demo
-// data. Serving is the default action; -config names the server config file
+// provides CLI subcommands (adduser, seed, run) for user management, demo
+// data and running a matrix entry locally. Serving is the default action; -config names the server config file
 // the API and the seed subcommand read, and everything else — where to
 // listen, which database to open, how many workers to run — comes from that
 // file or its MD_BUILDER_* environment overrides (see the config package).
@@ -146,6 +146,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "seed" {
 		os.Exit(seedSubcommand())
 	}
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		os.Exit(runSubcommand())
+	}
 
 	// Serving the API is what the binary does when no subcommand is given;
 	// -config names the configuration file to read. Where to listen, which
@@ -156,7 +159,7 @@ func main() {
 	_ = flags.Parse(os.Args[1:])
 	if flags.NArg() > 0 {
 		// A mistyped subcommand would otherwise start the server silently.
-		log.Fatalf("unexpected argument %q (subcommands: adduser, seed — their flags follow the name, e.g. md-builder seed -config FILE; see -h)", flags.Arg(0))
+		log.Fatalf("unexpected argument %q (subcommands: adduser, seed, run — their flags follow the name, e.g. md-builder seed -config FILE; see -h)", flags.Arg(0))
 	}
 
 	cfg, source, err := config.Load(*configPath)

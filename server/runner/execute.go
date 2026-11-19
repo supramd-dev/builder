@@ -29,6 +29,10 @@ const fetchArtifactTimeout = 2 * time.Minute
 // as the task log; anything larger is truncated at fetch time).
 const maxArtifactBytes = 8 * 1024 * 1024
 
+// MaxArtifactBytes is the exported cap, for callers that fetch artifact files
+// outside the scheduler (the local `run` subcommand).
+const MaxArtifactBytes = maxArtifactBytes
+
 // cloneTimeout is the overall bound of the clone sub-task when the entry
 // does not set one.
 const cloneTimeoutSecs = 3600

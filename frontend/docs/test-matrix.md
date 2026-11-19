@@ -986,3 +986,44 @@ log (truncated to 500 characters). For a regression case the summary
 line becomes that case's run summary. A timed-out stage keeps the
 timeout's wording instead: what a killed command printed on its way out is
 the tail of the summary, not the summary itself.
+
+## Running the matrix locally
+
+`md-builder run` runs one matrix entry **on the machine it is started on** —
+no server, no database, no SSH, no clone. Start it in a directory that already
+holds the code and the yaml (the clone is taken as done):
+
+```sh
+md-builder run                        # asks which entry, then runs it
+md-builder run -entry cpu,mpi         # a named entry (its tags), no prompt
+md-builder run -list                  # list the entries and exit
+md-builder run -stage unit,regression # only these stages
+md-builder run -artifacts /tmp/out    # where the artifacts go
+md-builder run -keep-going            # run independent stages after a failure
+```
+
+| Flag | Meaning |
+|------|---------|
+| `-yaml PATH` | the file to read (default `md-builder.yaml` in the code dir) |
+| `-dir PATH` | the code directory (default: the working directory) |
+| `-entry TAGS` | the entry's tags, comma separated; omitted = ask |
+| `-artifacts DIR` | default `.md-builder-run/artifacts` under the code dir |
+| `-stage LIST` | `build`, `unit`, `performance`, `regression` (`perf` works too) |
+| `-commit SHA` | `MD_COMMIT` (default: `git rev-parse HEAD`, empty without a repo) |
+| `-timeout SECS` | override every stage timeout |
+| `-keep-going` | don't skip the stages behind a failed one |
+
+Stages run through the runner's own script generator, so a command sees what
+it would see on an environment: the built-in `MD_*` variables (`MD_CODE_DIR`
+is the code directory, `MD_TASK_DIR` the artifact directory), the entry's
+`env` and `variables`, the workdir semantics above and one `timeout` wrapper
+per command. The graph's rules carry over: a stage behind a failed one is
+skipped (and the run exits non-zero), `build` gates the test stages when the
+entry has one, and the regression cases run in preset order — the one
+deliberate difference from a dispatched graph, which runs them in parallel.
+
+Each stage writes to its own directory under the artifact directory —
+`build/`, `unit/`, `performance/`, `regression_case-<name>/` — holding its
+command output in `output.log` plus every file the yaml lists under
+`artifacts`, copied out of the stage's workdir. A missing artifact file is a
+note in the log, not a failure: the same rule the runner applies.
