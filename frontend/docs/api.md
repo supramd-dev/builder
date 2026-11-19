@@ -461,7 +461,8 @@ one button on the *Manual test* tab:
 ```
 POST /api/jobs/manual-yaml
 {
-  "ref": "main"   // branch, tag, short/full SHA; empty = HEAD
+  "ref": "main",      // branch, tag, short/full SHA; empty = HEAD
+  "applyFilters": true // judge this run as a push to that ref's branch
 }
 ```
 
@@ -473,10 +474,22 @@ parsed, and one graph per matching environment created:
 ```
 {
   "commitId": 7, "commitSha": "abc123…", "commitCreated": true,
-  "jobsCreated": 2, "entriesSkipped": 0, "graphsCancelled": 0
+  "jobsCreated": 2, "entriesSkipped": 0, "graphsCancelled": 0,
+  "entriesNothingToRun": 0, "stagesFiltered": 1, "filtersApplied": true
 }
 ```
 
+- `applyFilters` judges the run against the yaml's stage filters (`only:`
+  blocks, see [Stage filters](#/docs/test-matrix)) as if it were a push
+  to the ref's branch: a regression limited to `master`/`develop` is left
+  out of a `feature/x` run and kept on a `master` run. The Run page's
+  checkbox sets it, **on by default**. Without it every stage the entry
+  defines runs.
+- `filtersApplied` in the response echoes whether the filters were
+  consulted: a commit id names no branch, so nothing is filtered then and
+  this reads `false`. `stagesFiltered` counts the stages kept out;
+  `entriesNothingToRun` counts entries that matched a machine but had
+  every stage filtered out (no graph is created for them).
 - Graphs are marked `trigger: 2` (manual yaml). Under the default
   `requeue` policy, re-triggering the same ref requeues the **same**
   graphs (keyed by commit+environment) with fresh snapshots — yaml or
@@ -578,9 +591,9 @@ administrators are created there too, with `adduser -admin`.
 | GET    | `/api/performance?days=<n>&environment=<id>` | Benchmark history: every performance report in the window, aggregated per case, metric, environment and commit |
 | POST   | `/api/jobs`                     | Manually re-dispatch the task graphs for a commit (webhook-style, reads the YAML) |
 | POST   | `/api/jobs/manual`              | Dispatch a user-configured test (repo, ref, stage commands, environments; no YAML) |
-| POST   | `/api/jobs/manual-yaml`         | Dispatch the md-builder.yaml matrix at a ref (webhook flow on demand) |
+| POST   | `/api/jobs/manual-yaml`         | Dispatch the md-builder.yaml matrix at a ref (webhook flow on demand; `applyFilters` honours the yaml's stage filters) |
 | GET    | `/api/jobs`                     | Recent task graphs (`?limit=`, monitoring; legacy job shape) |
-| GET    | `/api/tasks/{id}`               | One task; a root carries its node list (current plus retired) and commit/environment context |
+| GET    | `/api/tasks/{id}`               | One task; a root carries its node list (current plus retired), the stages its yaml filters kept out (`filteredStages`), and commit/environment context |
 | GET    | `/api/tasks/{id}/runs`          | The task's attempts, newest first (one run per attempt) |
 | GET    | `/api/tasks/{id}/log?after=<seq>&attempt=<n>` | The task's log chunks after the given sequence (incremental, live-following) |
 | GET    | `/api/tasks/{id}/log/download?attempt=<n>` | The attempt's full log as a `text/plain` file attachment (`Content-Disposition`) |

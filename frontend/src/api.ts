@@ -504,16 +504,29 @@ export interface ManualYAMLResult {
   commitCreated: boolean
   jobsCreated: number
   entriesSkipped: number
+  // entriesNothingToRun counts entries that matched an environment but had
+  // every stage filtered out for this dispatch (the yaml's only: blocks).
+  entriesNothingToRun: number
+  // stagesFiltered counts the stages the yaml's filters kept out, and
+  // filtersApplied says whether the filters were consulted at all — a run of a
+  // commit id has no branch to judge by, so it runs everything.
+  stagesFiltered: number
+  filtersApplied: boolean
   dispatchError?: string
 }
 
 // triggerManualYAML dispatches the md-builder.yaml matrix of the given ref
 // (branch / tag / commit id; empty = HEAD) of the site-configured code
-// repository — the webhook flow, started by hand.
-export async function triggerManualYAML(ref: string): Promise<ManualYAMLResult> {
+// repository — the webhook flow, started by hand. applyFilters judges the run
+// as a push to the ref's branch, so a stage with an `only:` block runs or not
+// as a real push would; off, every stage runs.
+export async function triggerManualYAML(
+  ref: string,
+  applyFilters = false,
+): Promise<ManualYAMLResult> {
   return api<ManualYAMLResult>('/api/jobs/manual-yaml', {
     method: 'POST',
-    body: JSON.stringify({ ref }),
+    body: JSON.stringify({ ref, applyFilters }),
   })
 }
 
@@ -847,8 +860,19 @@ export interface TaskDetail {
   // subTasks: a root's current nodes (the graph). retiredTasks: the history.
   subTasks?: TaskNode[]
   retiredTasks?: TaskNode[]
+  // filteredStages: roots only — the stages the md-builder.yaml `only:` blocks
+  // kept out of this dispatch, with the sentence explaining why. A stage that is
+  // missing because of its schedule must not read like a stage the yaml does
+  // not define.
+  filteredStages?: FilteredStage[]
   commit?: TaskCommit | null
   environment?: TaskEnvironment | null
+}
+
+// FilteredStage is one stage a dispatch's yaml filters kept out.
+export interface FilteredStage {
+  stage: string // build | unit | performance | regression
+  reason: string // "filtered: only push to master, develop; this is a push to feature/x"
 }
 
 export async function getTask(id: number): Promise<TaskDetail> {

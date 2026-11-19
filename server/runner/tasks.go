@@ -18,11 +18,24 @@ import (
 
 // DispatchResult summarizes a dispatch run.
 type DispatchResult struct {
-	TasksCreated   int  // number of task graphs (roots) created/requeued
-	SubtasksTotal  int  // total sub-task nodes across graphs
-	EntriesSkipped int  // entries with no matching environment
-	CommitCreated  bool // the commit row was newly inserted (false = deduplicated)
-	Cancelled      int  // graphs of the earlier recordings of this revision dropped by the site's fork-cancel policy
+	TasksCreated   int // number of task graphs (roots) created/requeued
+	SubtasksTotal  int // total sub-task nodes across graphs
+	EntriesSkipped int // entries with no matching environment
+	// EntriesNothingToRun counts entries whose stages the yaml's filters all
+	// kept out for this dispatch: they matched an environment, but nothing of
+	// theirs is scheduled for this event or branch (see filter.go).
+	EntriesNothingToRun int
+	CommitCreated       bool // the commit row was newly inserted (false = deduplicated)
+	Cancelled           int  // graphs of the earlier recordings of this revision dropped by the site's fork-cancel policy
+	// StagesFiltered counts the stages the yaml's filters kept out of the
+	// graphs this dispatch built (see filter.go): stages that would have run
+	// for another event or branch, not stages the yaml does not define.
+	StagesFiltered int
+	// FiltersApplied reports whether the filters were consulted at all: a
+	// dispatch with no event context (a commit id, no branch) runs everything,
+	// and saying so is better than leaving the caller to guess why a stage it
+	// expected to be filtered ran anyway.
+	FiltersApplied bool
 	Err            error
 }
 
@@ -58,7 +71,38 @@ type ManualDispatch struct {
 // otherwise stay empty for a run that did nothing wrong. Only the fetch is
 // bounded (Service.FetchTimeout).
 func (s *Service) DispatchForCommit(commit *store.Commit) DispatchResult {
-	return s.dispatchYAML(context.Background(), commit, store.TaskTriggerWebhook)
+	return s.dispatchYAML(context.Background(), commit, store.TaskTriggerWebhook, filterInputForCommit(commit))
+}
+
+// filterInputForCommit derives the stage-filter context from a commit row: the
+// event that recorded it and the branch it concerns. A merge request is matched
+// on its target branch (the branch the code would land on); a push or a tag
+// push on the branch or tag it carried.
+//
+// A row with no event — a re-dispatch from the UI by commit id — has no
+// context to filter against, and nil makes every stage run: filtering silently
+// is worse than not filtering, because the missing stage would look like a
+// broken yaml rather than a decision.
+func filterInputForCommit(commit *store.Commit) *FilterInput {
+	if commit == nil {
+		return nil
+	}
+	switch commit.Event {
+	case store.CommitEventPush, store.CommitEventTagPush:
+		if commit.Ref == "" {
+			return nil
+		}
+		if commit.Event == store.CommitEventTagPush {
+			return &FilterInput{Event: FilterEventPush, Branch: commit.Ref, Tag: commit.Ref}
+		}
+		return &FilterInput{Event: FilterEventPush, Branch: commit.Ref}
+	case store.CommitEventMergeRequest:
+		if commit.TargetBranch == "" {
+			return nil
+		}
+		return &FilterInput{Event: FilterEventMergeRequest, Branch: commit.TargetBranch}
+	}
+	return nil
 }
 
 // DispatchForRef is the manual yaml-matrix trigger ("run the webhook flow
@@ -70,7 +114,7 @@ func (s *Service) DispatchForCommit(commit *store.Commit) DispatchResult {
 // default policy, graphs are keyed by (commit, environment): re-triggering the
 // same ref requeues the same graphs with fresh snapshots, so yaml/environment
 // changes are picked up.
-func (s *Service) DispatchForRef(ctx context.Context, ref string) (store.Commit, DispatchResult) {
+func (s *Service) DispatchForRef(ctx context.Context, ref string, applyFilters bool) (store.Commit, DispatchResult) {
 	var commit store.Commit
 	cfg, err := s.Store.GetSiteConfig()
 	if err != nil {
@@ -100,16 +144,100 @@ func (s *Service) DispatchForRef(ctx context.Context, ref string) (store.Commit,
 	if err != nil {
 		return commit, DispatchResult{Err: err}
 	}
-	res := s.dispatchYAML(ctx, &commit, store.TaskTriggerManualYAML)
+	res := s.dispatchYAML(ctx, &commit, store.TaskTriggerManualYAML, s.manualFilterInput(ctx, repo, ref, creds, applyFilters))
 	res.CommitCreated = created
 	return commit, res
+}
+
+// manualFilterInput is the stage-filter context of a manual yaml dispatch. The
+// operator chooses whether the run is judged against the yaml's stage filters
+// ("run it as a push to this branch would run") or bypasses them ("run
+// everything now"); the checkbox in the UI is that choice.
+//
+// Only a branch is a context this can honour: a tag ref is filtered as a push
+// of that tag (which a filter with branches: never accepts, exactly as a real
+// tag push would not), while a bare commit id has no branch at all, so it runs
+// unfiltered and says so. An empty ref means the repository's default branch —
+// the push a manual run is standing in for.
+func (s *Service) manualFilterInput(ctx context.Context, repo, ref string, creds *GitCredentials, applyFilters bool) *FilterInput {
+	if !applyFilters {
+		return nil
+	}
+	ref = strings.TrimSpace(ref)
+	switch {
+	case ref == "":
+		branch, err := s.resolveDefaultBranch(ctx, repo, creds)
+		if err != nil || branch == "" {
+			return nil // no branch to judge by: run unfiltered
+		}
+		return &FilterInput{Event: FilterEventPush, Branch: branch}
+	case isFullSHA(ref) || looksLikeShortSHA(ref):
+		// A commit id names no branch, and a filter is about branches: there is
+		// nothing to judge it by.
+		return nil
+	case s.refIsTag(ctx, repo, ref, creds):
+		return &FilterInput{Event: FilterEventPush, Branch: ref, Tag: ref}
+	default:
+		return &FilterInput{Event: FilterEventPush, Branch: ref}
+	}
+}
+
+// looksLikeShortSHA reports whether ref could be an abbreviated commit id: hex
+// only, of the length git accepts as an abbreviation. Such a ref may still be a
+// branch ("deadbeef" is a legal branch name), which is why this only decides
+// that the dispatcher cannot tell — and so filters are skipped rather than
+// guessed at.
+func looksLikeShortSHA(ref string) bool {
+	if len(ref) < 7 || len(ref) > 40 {
+		return false
+	}
+	for _, c := range ref {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// refIsTag reports whether ref is advertised as a tag rather than a branch.
+// A lookup failure answers false (treat it as a branch): the name already
+// resolved to a commit a moment ago, so the repository is reachable, and the
+// only cost of guessing "branch" wrongly is a filter that does not apply — the
+// dispatch itself is unaffected.
+func (s *Service) refIsTag(ctx context.Context, repoURL, ref string, creds *GitCredentials) bool {
+	list := s.RefNames
+	if list == nil {
+		list = ListRefNames
+	}
+	names, err := list(ctx, repoURL, creds)
+	if err != nil {
+		return false
+	}
+	for _, n := range names {
+		if n == "refs/tags/"+ref {
+			return true
+		}
+		if n == "refs/heads/"+ref {
+			return false
+		}
+	}
+	return false
+}
+
+// resolveDefaultBranch resolves the repository's default branch — the branch
+// a manual "run the matrix of HEAD" stands in for when stage filters are
+// applied.
+func (s *Service) resolveDefaultBranch(ctx context.Context, repoURL string, creds *GitCredentials) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.fetchTimeout())
+	defer cancel()
+	return DefaultBranch(ctx, repoURL, creds)
 }
 
 // dispatchYAML is the shared yaml-matrix dispatch: fetch md-builder.yaml at
 // the commit, parse it, match entries to enabled environments and create
 // one graph per entry, with the given trigger source.
-func (s *Service) dispatchYAML(ctx context.Context, commit *store.Commit, trigger int) DispatchResult {
-	res := DispatchResult{}
+func (s *Service) dispatchYAML(ctx context.Context, commit *store.Commit, trigger int, in *FilterInput) DispatchResult {
+	res := DispatchResult{FiltersApplied: in != nil}
 	// Whatever the outcome, it lands on the commit row: the dashboard has no
 	// other way to say why a commit's columns are empty, and a re-dispatch
 	// that succeeds must clear the message a previous attempt left.
@@ -157,10 +285,21 @@ func (s *Service) dispatchYAML(ctx context.Context, commit *store.Commit, trigge
 			res.EntriesSkipped++
 			continue
 		}
-		if err := s.createGraph(commit, &entry, env, trigger); err != nil {
+		filtered, err := s.createGraph(commit, &entry, env, trigger, in)
+		if errors.Is(err, ErrNothingToRun) {
+			// The entry's stages are all scheduled for other events or branches:
+			// not a failure, and not an entry that matched no environment either
+			// — it is counted on its own so the matrix can tell "this commit
+			// runs nothing here" from "no machine matched".
+			res.EntriesNothingToRun++
+			res.StagesFiltered += filtered
+			continue
+		}
+		if err != nil {
 			res.Err = err
 			return res
 		}
+		res.StagesFiltered += filtered
 		res.TasksCreated++
 	}
 
@@ -194,6 +333,12 @@ func (s *Service) recordDispatchOutcome(commit *store.Commit, res *DispatchResul
 		// cells, and "no entry matched" is the answer to "why?".
 		msg = fmt.Sprintf("md-builder.yaml: no entry matched an enabled environment "+
 			"(all %d %s skipped)", res.EntriesSkipped, plural(res.EntriesSkipped, "entry", "entries"))
+	case res.TasksCreated == 0 && res.EntriesNothingToRun > 0:
+		// The stages exist but are scheduled for other events or branches: the
+		// reason is the schedule, not a broken yaml, and the row it leaves empty
+		// is correct — saying so beats leaving it unexplained.
+		msg = fmt.Sprintf("md-builder.yaml: every stage of the matched %s is filtered out for this dispatch "+
+			"(only: events/branches); nothing to run", plural(res.EntriesNothingToRun, "entry", "entries"))
 	}
 	if err := s.Store.SetCommitDispatchError(commit.ID, msg); err != nil {
 		log.Printf("runner: commit %d: record dispatch outcome: %v", commit.ID, err)
@@ -326,14 +471,22 @@ func (s *Service) createManualGraph(commit *store.Commit, env *store.TestEnviron
 		}}
 	}
 
-	return s.persistGraph(commit, &entry, env, store.TaskTriggerManual)
+	// Nil filter input: the commands were typed by hand, so there is no event
+	// and no branch for a yaml stage filter to judge — and the yaml is not even
+	// read on this path.
+	root, _, err := s.persistGraph(commit, &entry, env, store.TaskTriggerManual, nil)
+	if err != nil {
+		return nil, err
+	}
+	return root, nil
 }
 
 // createGraph persists one yaml entry's task graph (root + nodes) for the
-// (commit, environment) pair with the given trigger source.
-func (s *Service) createGraph(commit *store.Commit, entry *MergedEntry, env *store.TestEnvironment, trigger int) error {
-	_, err := s.persistGraph(commit, entry, env, trigger)
-	return err
+// (commit, environment) pair with the given trigger source, and reports how
+// many stages the entry's filters kept out (see filter.go).
+func (s *Service) createGraph(commit *store.Commit, entry *MergedEntry, env *store.TestEnvironment, trigger int, in *FilterInput) (int, error) {
+	_, notes, err := s.persistGraph(commit, entry, env, trigger, in)
+	return len(notes), err
 }
 
 // persistGraph turns one merged entry into the task graph of one (commit,
@@ -345,14 +498,17 @@ func (s *Service) createGraph(commit *store.Commit, entry *MergedEntry, env *sto
 // logs and artifacts kept as history (store.UpsertTaskGraph). Nothing is
 // deleted, and every real node comes out of it with the attempt's pending
 // run, so the matrix cell and the run page exist from dispatch time on.
-func (s *Service) persistGraph(commit *store.Commit, entry *MergedEntry, env *store.TestEnvironment, trigger int) (*store.Task, error) {
-	graph, err := BuildTaskGraph(entry)
+func (s *Service) persistGraph(commit *store.Commit, entry *MergedEntry, env *store.TestEnvironment, trigger int, in *FilterInput) (*store.Task, []StageNote, error) {
+	graph, notes, err := BuildTaskGraph(entry, in)
 	if err != nil {
-		return nil, err
+		return nil, notes, err
 	}
-	entryJSON, err := json.Marshal(RootConfig{Entry: *entry})
+	// The notes ride on the root snapshot: the task page is where a stage that
+	// is missing from the graph gets explained, and the snapshot is the only
+	// thing the page reads about the dispatch.
+	entryJSON, err := json.Marshal(RootConfig{Entry: *entry, Filtered: notes, Event: in})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	root := &store.Task{
@@ -382,9 +538,9 @@ func (s *Service) persistGraph(commit *store.Commit, entry *MergedEntry, env *st
 		}
 	}
 	if _, err := s.Store.UpsertTaskGraph(root, nodes); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return root, nil
+	return root, notes, nil
 }
 
 // shortSHA abbreviates a commit id for display.

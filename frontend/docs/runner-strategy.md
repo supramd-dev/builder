@@ -44,7 +44,11 @@ how repeated triggers are recorded.
   dispatched exactly like a push: same graphs keyed by
   (commit, environment), so re-triggering the same ref requeues them
   with fresh snapshots (picking up yaml or environment-tag changes)
-  instead of adding matrix rows. Graphs are marked `trigger: 2`.
+  instead of adding matrix rows. Graphs are marked `trigger: 2`. The
+  **Respect the yaml's stage filters** checkbox judges the run as a push
+  to the ref's branch, so `only:` blocks apply as they would for that
+  push; unchecked, every stage the entry defines runs (see
+  [Test matrix → Stage filters](#/docs/test-matrix)).
 - **Manual dispatch** (the **Run command** page's *Manual test* tab, or
   `POST /api/jobs/manual`, see
   [Dashboard & API](#/docs/dashboard)): a user-configured test — no YAML,
@@ -188,6 +192,12 @@ root (test <sha> on <environment>)   # virtual: the whole pipeline
   in the site timezone and enforced only here — one place, the claim — so
   no other path can start a stage early (see
   [Test matrix → Scheduling windows](#/docs/test-matrix)).
+- A stage whose yaml **`only:` filter** does not cover the dispatch's
+  event/branch does not become a node at all: the graph is built without
+  it, its matrix cell reads "—", and only that commit's task page lists
+  what was filtered and why. A filtered build takes the stages behind it
+  along. Nothing is scheduled, so nothing has to be skipped (see
+  [Test matrix → Stage filters](#/docs/test-matrix)).
 
 ## Per sub-task
 

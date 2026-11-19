@@ -138,7 +138,7 @@ matrix:
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks, err := BuildTaskGraph(&entries[0])
+	tasks, _, err := BuildTaskGraph(&entries[0], nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -95,9 +95,9 @@ matrix:
 | matrix[].env                 | no       | Extra environment variables exported for all stages — literal values. |
 | matrix[].variables           | no       | Extra variables for this entry's stages, merged over defaults.variables — template values (see [Variables](#variables)). |
 | matrix[].build               | no       | Build stage (see below).                                            |
-| matrix[].unit                | no       | Unit test stage: at least command; optional description, workdir, timeout, artifacts, window. |
-| matrix[].performance         | no       | Performance test stage: at least command; optional description, workdir, timeout, artifacts, window. |
-| matrix[].regression          | no       | Regression selection: use and/or disable referencing presets; optional description of the stage as a whole. |
+| matrix[].unit                | no       | Unit test stage: at least command; optional description, workdir, timeout, artifacts, window, only. |
+| matrix[].performance         | no       | Performance test stage: at least command; optional description, workdir, timeout, artifacts, window, only. |
+| matrix[].regression          | no       | Regression selection: use and/or disable referencing presets; optional description and only (the stage's filter) for the stage as a whole. |
 | unit.command                 | yes (per stage) | Shell command, or a list of commands (see Command lists).    |
 | unit.description             | no       | Human-readable label of the stage, shown on its run detail page and stored with every triggered run. |
 | unit.workdir                 | no       | Directory the command runs in (see Working directories).            |
@@ -110,6 +110,7 @@ matrix:
 | performance.timeout          | no       | Stage timeout overriding defaults — a benchmark is often the longest stage of an entry. |
 | build.window / unit.window / performance.window / regression.window | no | Daily interval this stage may **start** in, e.g. `"22:00-06:00"` (see [Scheduling windows](#scheduling-windows)). |
 | presets.\<name\>.window    | no       | Same, for one regression case; an entry-level regression.window is the default for the cases it selects. |
+| build.only / unit.only / performance.only / regression.only | no | Which events and branches the stage runs for, e.g. `only: {push: {branches: [master, develop]}}` (see [Stage filters](#stage-filters)). Absent = every dispatch. |
 | regression.description       | no       | Human-readable label of the regression stage as a whole (the container node); each case carries its preset's own description. |
 
 The build stage is one shell command — or a list of them, like the
@@ -510,6 +511,95 @@ one-digit hour (`"6:00-7:00"`) or junk (`"nighttime"`) fails the dispatch
 with the offending field named, rather than quietly leaving the stage
 runnable at any hour.
 
+## Stage filters
+
+A window says *when* a stage may run; `only:` says *for which events and
+branches*:
+
+```yaml
+matrix:
+  - tags: [cpu]
+    build:      { command: "make -j8" }          # every dispatch
+    unit:       { command: "ctest -L unit" }     # every dispatch
+    regression:
+      use: [heat, poisson]
+      only:
+        push:
+          branches: [master, develop]            # glob patterns
+          tags: ["v*"]                           # pushes of a tag
+        merge_request:
+          branches: [master]                     # the MR's TARGET branch
+```
+
+The regression suite is the slow one, so this reads "run it for a push to
+`master` or `develop`, for a push of a `v*` tag, and for a merge request
+that targets `master`" — while the build and the unit tests keep running
+on every branch. The shape follows GitHub Actions: the filter is per
+event, so push and merge request can name different branch lists.
+
+`only:` is available on `build`, `unit`, `performance` and `regression`.
+On a preset it is refused: a preset is a command, not a schedule — use
+`use:`/`disable:` to select cases and the entry's `regression.only` to
+schedule them.
+
+### How a filter is matched
+
+- **No `only:`** — the stage runs for every dispatch. That is what every
+  yaml written before the field existed means, so nothing changes
+  silently.
+- **Naming one event runs that event only.** A `merge_request:` block
+  alone never runs the stage on a push, and a `push:` block alone never
+  runs it on a merge request.
+- **An event block with no `branches`/`tags`** is a parse error: it could
+  only ever match nothing, which is never what was meant.
+- **A tag push is a push.** `push.branches` matches a branch push,
+  `push.tags` a tag push; a tag push never matches a branch pattern and a
+  branch push never matches a tag pattern.
+- **A merge request matches its target branch** — where the code would
+  land, not the feature branch it comes from. `tags:` under
+  `merge_request` is a parse error.
+- **Patterns**: a literal name, `*` (any run without `/`), `**` (any run,
+  `/` included), `?` (one character). The whole name must match, so
+  `release` does not match `release/1.2` — `release/**` does.
+
+| Filter | Push to `master` | Push to `feature/x` | Push of tag `v1.2` | MR into `master` |
+|---|---|---|---|---|
+| *(none)* | runs | runs | runs | runs |
+| `push: {branches: [master, develop]}` | runs | — | — | — |
+| `push: {branches: ["release/**"]}` | — | — | — | — |
+| `push: {tags: ["v*"]}` | — | — | runs | — |
+| `merge_request: {branches: [master]}` | — | — | — | runs |
+| both blocks above | runs | — | runs | runs |
+
+### What a filtered stage looks like
+
+It is **not part of that dispatch's task graph**: it does not run, it is
+not failed and it is not skipped. The dashboard cell reads "—", exactly
+as for a stage the entry does not define, and only that commit's task
+page says why:
+
+> Not run — filtered by `only:` for this dispatch:
+> **regression** — filtered: only push to master, develop; this is a push
+> to feature/x
+
+A filter on `build` takes the stages behind it along (unit, performance,
+regression), and says so: they would otherwise run against a tree nobody
+built. If every stage of an entry is filtered out, nothing is dispatched
+for it — the webhook response reports it as `entriesNothingToRun` and the
+commit row explains the empty cells.
+
+### Manual dispatches
+
+The *Run* page's "Test yaml matrix" button has a **Respect the yaml's
+stage filters** checkbox, on by default: a manual run is a stand-in for a
+push to the ref's branch, so a `master`-only regression stays out on a
+feature branch and runs on `master`. Uncheck it to run every stage
+regardless — the checkbox is there because "the regression did not run"
+is the one outcome a hand-started run should never explain silently.
+A commit id names no branch, so nothing is filtered for one either
+(a short hex name is treated as a commit id). The hand-typed command form
+(`POST /api/jobs/manual`) never filters: it does not read the yaml.
+
 ## Artifact files
 
 A stage command (unit or a regression preset) may produce structured
@@ -808,6 +898,10 @@ a `404`, a backend failure a `502`.
 - Every `window` must be `"HH:MM-HH:MM"` with two-digit clocks, a
   non-empty interval and a start before its end (wrap over midnight is
   fine) — see [Spelling](#spelling).
+- Every `only:` block must name `push` and/or `merge_request`, and each
+  event block must list at least one non-empty `branches` or `tags`
+  pattern; `tags` is refused under `merge_request` and `only` is refused
+  on a preset — see [Stage filters](#stage-filters).
 - Duplicate tag sets across entries are rejected.
 - `build.command` is required (the entry's own or `defaults.build`).
 - Unknown fields are rejected (e.g. the removed `build.generator` /

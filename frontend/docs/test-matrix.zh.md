@@ -92,8 +92,8 @@ matrix:
 | matrix[].variables           | 否       | 该条目各阶段的额外变量,合并到 defaults.variables 之上 —— 模板值(见[变量](#变量))。 |
 | matrix[].build               | 否       | 构建阶段(见下)。                                                   |
 | matrix[].unit                | 否       | 单元测试阶段:至少有 command;可选 description、workdir、timeout、artifacts、window。 |
-| matrix[].performance         | 否       | 性能测试阶段:至少有 command;可选 description、workdir、timeout、artifacts、window。 |
-| matrix[].regression          | 否       | 回归测试选择:use / disable 引用预设;可选整个阶段的 description。  |
+| matrix[].performance         | 否       | 性能测试阶段:至少有 command;可选 description、workdir、timeout、artifacts、window、only。 |
+| matrix[].regression          | 否       | 回归测试选择:use / disable 引用预设;可选整个阶段的 description 与 only(阶段过滤)。 |
 | unit.command                 | 是(每阶段) | shell 命令,或命令列表(见命令列表)。                       |
 | unit.description             | 否       | 阶段的人类可读标签:显示在其运行详情页,且每次触发运行时都会存入数据库(描述可能随 yaml 变更)。 |
 | unit.workdir                 | 否       | 命令的运行目录(见工作目录)。                                       |
@@ -106,6 +106,7 @@ matrix:
 | performance.timeout          | 否       | 覆盖默认值的阶段超时 —— 性能测试常常是一个条目里最耗时的阶段。  |
 | build.window / unit.window / performance.window / regression.window | 否 | 该阶段允许**启动**的每日时间段,例如 `"22:00-06:00"`(见[调度时间段](#调度时间段))。 |
 | presets.\<name\>.window    | 否       | 同上,作用于单个回归用例;条目级 regression.window 是它所选用例的默认值。 |
+| build.only / unit.only / performance.only / regression.only | 否 | 该阶段对哪些事件、哪些分支运行,例如 `only: {push: {branches: [master, develop]}}`(见[阶段过滤](#阶段过滤only))。不写 = 每次派发都跑。 |
 | regression.description       | 否       | 整个回归阶段(容器节点)的人类可读标签;每个用例另带自己预设的 description。 |
 
 构建阶段是一条 shell 命令 —— 或者像测试阶段一样是命令列表(没有内置的
@@ -463,6 +464,89 @@ yaml 在读取时就会校验:写错的时刻(`"22:00"`)、零长度区间
 (`"nighttime"`)都会让派发失败并指出出错字段,而不是悄悄让阶段变成
 随时可跑。
 
+## 阶段过滤(`only:`)
+
+时间段说的是**什么时候**能跑;`only:` 说的是**对哪些事件、哪些分支**
+跑:
+
+```yaml
+matrix:
+  - tags: [cpu]
+    build:      { command: "make -j8" }          # 每次派发
+    unit:       { command: "ctest -L unit" }     # 每次派发
+    regression:
+      use: [heat, poisson]
+      only:
+        push:
+          branches: [master, develop]            # 通配模式
+          tags: ["v*"]                           # 推送 tag
+        merge_request:
+          branches: [master]                     # MR 的**目标**分支
+```
+
+回归测试用例最慢,上面这段的意思是「只有在推送到 `master` 或
+`develop`、推送 `v*` tag、以及目标分支是 `master` 的 merge request
+时才跑回归」—— 而 build 和单元测试在每个分支上都照跑。写法沿用
+GitHub Actions:`only:` 按事件分组,所以 push 和 merge_request 可以
+各写各的分支列表。
+
+`only:` 可以用在 `build`、`unit`、`performance` 和 `regression` 上。
+预置(preset)上不允许写:预置是一条命令,不是调度策略 —— 选哪些用例
+用 `use:`/`disable:`,什么时候跑用入口的 `regression.only`。
+
+### 匹配规则
+
+- **不写 `only:`** —— 该阶段每次派发都跑。这也是引入这个字段之前所有
+  yaml 的含义,不会有任何静默变化。
+- **写了哪个事件,就只对那个事件生效。**只写 `merge_request:` 的阶
+  段在 push 时永远不跑;只写 `push:` 的在 merge request 时永远不跑。
+- **事件块里既没有 `branches` 也没有 `tags`** 是解析错误:它只能匹配
+  空,绝不会是作者的本意。
+- **推送 tag 也算 push。**`push.branches` 匹配分支推送,`push.tags`
+  匹配 tag 推送;tag 推送永远不会被分支模式匹配,反之亦然。
+- **merge request 匹配目标分支** —— 代码最终会合进去的那个分支,而
+  不是它来自的功能分支。`merge_request:` 下写 `tags:` 是解析错误。
+- **模式**:字面名字、`*`(任意不含 `/` 的一段)、`**`(任意内容,含
+  `/`)、`?`(一个字符)。必须整个名字匹配,所以 `release` 不匹配
+  `release/1.2`,而 `release/**` 匹配。
+
+| 过滤 | 推到 `master` | 推到 `feature/x` | 推 tag `v1.2` | MR 目标 `master` |
+|---|---|---|---|---|
+| *(不写)* | 跑 | 跑 | 跑 | 跑 |
+| `push: {branches: [master, develop]}` | 跑 | — | — | — |
+| `push: {branches: ["release/**"]}` | — | — | — | — |
+| `push: {tags: ["v*"]}` | — | — | 跑 | — |
+| `merge_request: {branches: [master]}` | — | — | — | 跑 |
+| 上面两块都写 | 跑 | — | 跑 | 跑 |
+
+### 被过滤掉的阶段长什么样
+
+它**不属于这次派发的任务图**:不运行、不算失败、也不算跳过。矩阵单元
+格显示「—」,和「入口根本没定义这个阶段」看起来一样,只有那次派发的
+任务页会说明原因:
+
+> Not run — filtered by `only:` for this dispatch:
+> **regression** — filtered: only push to master, develop; this is a push
+> to feature/x
+
+给 `build` 加过滤会把它后面的阶段(unit、performance、regression)一
+起带走,并说明原因 —— 否则它们会在一棵没人构建过的代码树上跑。如果一
+个入口的所有阶段都被过滤掉,这个入口这次就不派发任何东西:webhook 响
+应里记为 `entriesNothingToRun`,提交行上也会写明,免得矩阵里一片空白
+无从解释。
+
+### 手动派发
+
+*Run* 页的「Test yaml matrix」按钮下有一个**遵循 yaml 阶段过滤
+(only:)** 复选框,默认勾选:手动派发相当于「往这个 ref 的分支推一
+次」,所以只给 `master` 的回归在功能分支上会被过滤、在 `master` 上照
+常跑。想全跑就取消勾选 —— 之所以给这个开关,是因为手动启动的一次运行
+最不该出现的意外就是「回归不知道为什么没跑」。
+
+commit id 没有分支,所以按 commit id 派发时不做过滤(短十六进制名字
+也按 commit id 处理)。手填命令的表单(`POST /api/jobs/manual`)完全
+不读 yaml,也就从不参与过滤。
+
 ## 工件文件
 
 阶段命令(unit 或回归预设)可以产出结构化的结果文件 —— 默认是 googletest
@@ -722,6 +806,9 @@ zip 会得到 `404`,而不是一个空归档。
   `regression`(或其预设展开)中的至少一个,且带有 `command`。
 - 每个 `window` 必须是 `"HH:MM-HH:MM"` 形式、时刻为两位数、区间非空且
   起点在终点之前(跨午夜可以)—— 见[写法](#写法)。
+- 每个 `only:` 必须写 `push` 和/或 `merge_request`,每个事件块至少要
+  列出一个非空的 `branches` 或 `tags` 模式;`merge_request` 下写
+  `tags` 会被拒绝,预置上写 `only` 也会被拒绝 —— 见[阶段过滤](#阶段过滤only)。
 - 条目之间不允许重复的标签组合。
 - `build.command` 必填(条目自己的或 `defaults.build` 的)。
 - 未知字段会被拒绝(例如已移除的 `build.generator` / `cmake_flags` /

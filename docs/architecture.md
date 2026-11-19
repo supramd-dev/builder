@@ -351,6 +351,7 @@ GORM 会跳过带默认值的零值字段。
 | `repo` | string | 复合索引 `idx_commits_repo_sha`，非空；项目路径 |
 | `sha` | string | 同上 |
 | `ref` | string | 非空，默认空串；分支名 |
+| `target_branch` | string | 非空，默认空串；merge request 的目标分支（`object_attributes.target_branch`），其他事件为空。阶段过滤按它判断 MR |
 | `author` | string | 非空，默认空串 |
 | `message` | string | 非空，默认空串；头部提交标题 |
 | `event` | string | 非空，默认空串；`push` / `tag_push` / `merge_request` / `manual` / `manual_yaml` |
@@ -359,7 +360,7 @@ GORM 会跳过带默认值的零值字段。
 | `created_at` | time.Time | |
 
 `(repo, sha)` **不是唯一**。webhook 路径在应用层去重（`GetOrCreateCommit`
-`commit.go:101`，命中就原地改写 `event`/`ref`/`message`）；fork 类策略则每次
+`commit.go:101`，命中就原地改写 `event`/`ref`/`target_branch`/`message`）；fork 类策略则每次
 插入新行（`RecordCommit` `commit.go:73`）。`PriorCommits`（`commit.go:87`）
 用来找同一 `(repo, sha)` 的更早几行，供 fork_cancel 用。
 
@@ -674,7 +675,7 @@ site_configs                    独立单行
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/tasks/{id}` | 登录 | 节点详情（含 `window`、依赖、每次尝试） |
+| GET | `/api/tasks/{id}` | 登录 | 节点详情（含 `window`、依赖、每次尝试）；root 另带 `filteredStages`（被 yaml `only:` 过滤掉的阶段及原因） |
 | GET | `/api/tasks/{id}/runs` | 登录 | 该节点的历次尝试 |
 | GET | `/api/tasks/{id}/log` | 登录 | 按字节游标翻页读日志（`after` / `tail`），响应给 `lastSeq` 作为下一次的游标 |
 | GET | `/api/tasks/{id}/log/download` | 登录 | 整份尝试日志，带确定的 `Content-Length` |
@@ -842,7 +843,9 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
                                         │
                         解析（严格，schema v3）
                                         │
-              按 tag 给每个矩阵条目挑一台环境 ──▶ 每对 (提交, 环境) 建图
+              按 tag 给每个矩阵条目挑一台环境 ──▶ 阶段过滤（only:）裁掉不跑的阶段
+                                        │
+                                    每对 (提交, 环境) 建图
                                         │
                           任务图落库（幂等，可重派）
                                         │
@@ -865,6 +868,14 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
   解析是严格的：schema 版本 3，未知键报错，窗口等字段在解析期校验。
 - **选环境**（`runner/config.go:748`）：在启用的环境里挑**标签集最小且能覆盖**
   该条目标签的那台，同名按名字排序定胜负；没有匹配的环境，这个条目就没有图。
+- **阶段过滤**（`runner/filter.go`）：条目的每个阶段都可以带 `only:`（按事件
+  分组的 `branches` / `tags` 通配模式，写法学 GitHub Actions）。派发时先算出
+  事件上下文（push 的分支、tag 推送的 tag、merge request 的**目标分支**；
+  没有上下文就不过滤），不匹配的阶段**根本不进图**——不是 skipped，而是不存
+  在，矩阵单元格显示"—"。它连 build 一起被滤掉时，下游三个阶段一并滤掉，理由
+  写明"build 不跑"。被滤掉的阶段记在根快照的 `RootConfig.Filtered` 里，任务页
+  据此说明原因；一个条目所有阶段都被滤掉时抛 `ErrNothingToRun`，派发只计入
+  `EntriesNothingToRun`，不算失败。
 - **建图**（`runner/graph.go:78`）：`clone` 恒为 0 号节点；`build` 可选（命令为
   空则不建）；`unit` 与 `performance` 是**兄弟节点**，都依赖 build（没有 build
   时依赖 clone）；`regression` 是虚拟容器，其下每个用例一个节点。依赖用
@@ -1066,5 +1077,6 @@ cd frontend && npx tsc -b --force && npm test && npm run build && npm run lint
 | 运行 | `TestRun` | 一次尝试的执行记录，日志挂在它身上 |
 | 工件 | `TestArtifact` | 运行产出的文件：`results` / `log` / `series` / `file` |
 | 调度时间段 | `Task.Window` | 只允许在此区间内开始执行；空 = 任意时间 |
+| 阶段过滤 | `runner.StageFilter` | yaml 的 `only:`：该阶段对哪些事件、哪些分支运行；不匹配就不进图 |
 | 退休 | `Task.Retired` | 当前 yaml 已不定义该节点，只留历史 |
 | 重复提交策略 | `duplicate_commit_policy` | 同一个 revision 再次到达时：requeue / fork / fork_cancel |

@@ -358,6 +358,9 @@ function YAMLTriggerSection({
   onError: (message: string) => void
 }) {
   const [ref, setRef] = useState('')
+  // Whether the yaml's stage filters (only: push/merge_request + branches)
+  // decide what runs, as they would for a real push to this ref.
+  const [applyFilters, setApplyFilters] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<Awaited<ReturnType<typeof triggerManualYAML>> | null>(null)
   const [error, setError] = useState('')
@@ -368,7 +371,7 @@ function YAMLTriggerSection({
     setError('')
     setResult(null)
     try {
-      const res = await triggerManualYAML(ref.trim())
+      const res = await triggerManualYAML(ref.trim(), applyFilters)
       setResult(res)
       if (res.dispatchError) {
         setError(res.dispatchError)
@@ -404,12 +407,33 @@ function YAMLTriggerSection({
             {submitting ? 'Dispatching…' : 'Test yaml matrix'}
           </button>
         </div>
+        <label className="yaml-trigger-filter">
+          <input
+            type="checkbox"
+            checked={applyFilters}
+            onChange={(e) => setApplyFilters(e.target.checked)}
+          />
+          Respect the yaml's stage filters (<code>only:</code>)
+        </label>
         <small className="text-muted">
           Resolves the ref on{' '}
           {repo ? <code>{repo}</code> : 'the site-configured code repository'}, reads the
           md-builder.yaml at it and dispatches one task graph per matching
           environment — exactly like a webhook push (the same commit requeues
           the same graphs). Results appear on the dashboard.
+          {applyFilters ? (
+            <>
+              {' '}A stage whose <code>only:</code> block does not cover a push to this
+              ref's branch (e.g. a regression limited to <code>master</code>) is left
+              out, as that push would leave it out. A commit id names no branch, so
+              nothing is filtered then.
+            </>
+          ) : (
+            <>
+              {' '}Stage filters are ignored: every stage the entry defines runs, whatever
+              branch or event its <code>only:</code> block names.
+            </>
+          )}
         </small>
       </fieldset>
 
@@ -429,6 +453,17 @@ function YAMLTriggerSection({
           Dispatched {result.jobsCreated} task graph{result.jobsCreated === 1 ? '' : 's'} for{' '}
           <code>{result.commitSha.slice(0, 12)}</code>
           {result.entriesSkipped > 0 && <> ({result.entriesSkipped} entr{result.entriesSkipped === 1 ? 'y' : 'ies'} matched no environment)</>}
+          {result.entriesNothingToRun > 0 && (
+            <> ({result.entriesNothingToRun} matched a machine but had every stage filtered out)</>
+          )}
+          {result.filtersApplied ? (
+            result.stagesFiltered > 0 && (
+              <> — {result.stagesFiltered} stage{result.stagesFiltered === 1 ? '' : 's'} filtered out by
+              the yaml's <code>only:</code> blocks</>
+            )
+          ) : (
+            <> — stage filters not applied</>
+          )}
           .
         </p>
       )}

@@ -273,7 +273,7 @@ func refPolicyFixture(t *testing.T, policy string) (*store.Store, *store.TestEnv
 func TestDispatchForRefForkLeavesTheOlderGraphAlone(t *testing.T) {
 	s, env, svc := refPolicyFixture(t, store.CommitOverlapFork)
 
-	first, res := svc.DispatchForRef(testContext(), "main")
+	first, res := svc.DispatchForRef(testContext(), "main", false)
 	if res.Err != nil {
 		t.Fatalf("first dispatch: %v", res.Err)
 	}
@@ -290,7 +290,7 @@ func TestDispatchForRefForkLeavesTheOlderGraphAlone(t *testing.T) {
 		t.Fatalf("claimed %+v, want a node of the first graph %d", claimed, firstRoot.ID)
 	}
 
-	second, res2 := svc.DispatchForRef(testContext(), "main")
+	second, res2 := svc.DispatchForRef(testContext(), "main", false)
 	if res2.Err != nil {
 		t.Fatalf("second dispatch: %v", res2.Err)
 	}
@@ -329,7 +329,7 @@ func TestDispatchForRefForkLeavesTheOlderGraphAlone(t *testing.T) {
 func TestDispatchForRefForkCancel(t *testing.T) {
 	s, env, svc := refPolicyFixture(t, store.CommitOverlapForkCancel)
 
-	first, res := svc.DispatchForRef(testContext(), "main")
+	first, res := svc.DispatchForRef(testContext(), "main", false)
 	if res.Err != nil {
 		t.Fatalf("first dispatch: %v", res.Err)
 	}
@@ -343,7 +343,7 @@ func TestDispatchForRefForkCancel(t *testing.T) {
 
 	// The second dispatch of the same ref: its own row, its own graph, and the
 	// first graph cancelled.
-	second, res2 := svc.DispatchForRef(testContext(), "main")
+	second, res2 := svc.DispatchForRef(testContext(), "main", false)
 	if res2.Err != nil {
 		t.Fatalf("second dispatch: %v", res2.Err)
 	}
@@ -373,7 +373,7 @@ func TestDispatchForRefForkCancel(t *testing.T) {
 	// else: the first was dropped by the dispatch before it, and a graph that
 	// is already cancelled is not dropped again — the count says what this
 	// dispatch did, not how many earlier rows happen to exist.
-	third, res3 := svc.DispatchForRef(testContext(), "main")
+	third, res3 := svc.DispatchForRef(testContext(), "main", false)
 	if res3.Err != nil {
 		t.Fatalf("third dispatch: %v", res3.Err)
 	}
@@ -398,7 +398,7 @@ func TestDispatchForRefForkCancel(t *testing.T) {
 	svc.FetchYAML = func(ctx context.Context, codeRepoURL, atSHA string, creds *GitCredentials) ([]byte, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
-	if _, res4 := svc.DispatchForRef(testContext(), "main"); res4.Cancelled != 0 {
+	if _, res4 := svc.DispatchForRef(testContext(), "main", false); res4.Cancelled != 0 {
 		t.Fatalf("a failed dispatch cancelled %d graph(s)", res4.Cancelled)
 	}
 	if got, err := s.GetTask(thirdRoot.ID); err != nil {
@@ -414,7 +414,7 @@ func TestDispatchForRefForkCancel(t *testing.T) {
 	svc.FetchYAML = func(ctx context.Context, codeRepoURL, atSHA string, creds *GitCredentials) ([]byte, error) {
 		return []byte(refNoMatchYAML), nil
 	}
-	_, res5 := svc.DispatchForRef(testContext(), "main")
+	_, res5 := svc.DispatchForRef(testContext(), "main", false)
 	if res5.Err != nil {
 		t.Fatalf("a yaml matching no environment is not a failure: %v", res5.Err)
 	}

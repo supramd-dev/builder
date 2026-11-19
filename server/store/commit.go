@@ -31,15 +31,20 @@ const (
 // (each gets its own matrix row); webhook pushes still deduplicate through
 // GetOrCreateCommit.
 type Commit struct {
-	ID        int64     `gorm:"primaryKey"`
-	Repo      string    `gorm:"index:idx_commits_repo_sha;not null"` // project path, e.g. "group/md-code"
-	SHA       string    `gorm:"index:idx_commits_repo_sha;not null"` // the pushed commit id
-	Ref       string    `gorm:"not null;default:''"`                 // branch name, e.g. "main"
-	Author    string    `gorm:"not null;default:''"`                 // the pushing user
-	Message   string    `gorm:"not null;default:''"`                 // head commit title
-	Event     string    `gorm:"not null;default:''"`                 // what created the row: push | tag_push | merge_request | manual | manual_yaml (CommitEvent*)
-	PushedAt  time.Time `gorm:"not null"`                            // when the push was received
-	CreatedAt time.Time
+	ID      int64  `gorm:"primaryKey"`
+	Repo    string `gorm:"index:idx_commits_repo_sha;not null"` // project path, e.g. "group/md-code"
+	SHA     string `gorm:"index:idx_commits_repo_sha;not null"` // the pushed commit id
+	Ref     string `gorm:"not null;default:''"`                 // branch name, e.g. "main"
+	Author  string `gorm:"not null;default:''"`                 // the pushing user
+	Message string `gorm:"not null;default:''"`                 // head commit title
+	Event   string `gorm:"not null;default:''"`                 // what created the row: push | tag_push | merge_request | manual | manual_yaml (CommitEvent*)
+	// TargetBranch is the branch a merge request event would merge into (GitLab
+	// object_attributes.target_branch); empty for every other event. Stage
+	// filters match a merge request against it — "run the long regression where
+	// the code will land" — so it is stored with the row like Ref is.
+	TargetBranch string    `gorm:"not null;default:''"`
+	PushedAt     time.Time `gorm:"not null"` // when the push was received
+	CreatedAt    time.Time
 
 	// DispatchError is why this commit produced no task graph: the message
 	// the webhook caller sees as dispatchError (the yaml could not be read or
@@ -130,6 +135,9 @@ func restampCommit(db *gorm.DB, stored *Commit, incoming Commit) {
 	if incoming.Ref != "" && incoming.Ref != stored.Ref {
 		updates["ref"] = incoming.Ref
 	}
+	if incoming.TargetBranch != "" && incoming.TargetBranch != stored.TargetBranch {
+		updates["target_branch"] = incoming.TargetBranch
+	}
 	if incoming.Message != "" && incoming.Message != stored.Message {
 		updates["message"] = incoming.Message
 	}
@@ -142,6 +150,9 @@ func restampCommit(db *gorm.DB, stored *Commit, incoming Commit) {
 		}
 		if v, ok := updates["ref"]; ok {
 			stored.Ref, _ = v.(string)
+		}
+		if v, ok := updates["target_branch"]; ok {
+			stored.TargetBranch, _ = v.(string)
 		}
 		if v, ok := updates["message"]; ok {
 			stored.Message, _ = v.(string)

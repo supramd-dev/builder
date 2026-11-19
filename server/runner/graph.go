@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"md-builder/server/store"
 )
@@ -75,10 +77,16 @@ type GraphTask struct {
 // virtual regression container: a container's status is derived from its
 // children, so an edge to it could never become ready
 // (store.UpsertTaskGraph rejects both).
-func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
+//
+// in is the event the dispatch came from, and decides which stages the entry's
+// filters keep (see filter.go); nil means "do not filter" — the manual dispatch
+// that types its own commands has no event. The notes returned name every stage
+// a filter kept out, so the task page can say why the graph is short.
+func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNote, error) {
 	if entry == nil {
-		return nil, fmt.Errorf("no entry config")
+		return nil, nil, fmt.Errorf("no entry config")
 	}
+	decisions := decideStages(entry, in)
 
 	var tasks []GraphTask
 
@@ -95,7 +103,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 	// stored so the executor can export env vars. Test stages depend on
 	// build when present, else on clone.
 	testDep := store.TaskSubPlaceholderBase + 0 // clone
-	if !entry.Build.Command.IsEmpty() {
+	if !entry.Build.Command.IsEmpty() && decisions.build {
 		buildJSON, err := marshalJSON(BuildStageConfig{
 			Command:     entry.Build.Command.Clean(),
 			Description: entry.Build.Description,
@@ -105,7 +113,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Env:         entry.Env,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindBuild,
@@ -119,8 +127,8 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 		testDep = store.TaskSubPlaceholderBase + 1 // build
 	}
 
-	// 2: unit — optional.
-	if entry.Unit != nil {
+	// 2: unit — optional, and absent when a filter kept it (or the build) out.
+	if entry.Unit != nil && decisions.unit {
 		cfg, err := marshalJSON(StageConfig{
 			Command:     entry.Unit.Command.Clean(),
 			Description: entry.Unit.Description,
@@ -130,7 +138,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Artifacts:   entry.Unit.Artifacts,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindUnit,
@@ -147,7 +155,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 	// than joining the regression fan-out. Its window is the reason this stage
 	// exists as a kind of its own: a benchmark is load-sensitive, so the
 	// common case is a window that keeps it on the machines overnight.
-	if entry.Performance != nil {
+	if entry.Performance != nil && decisions.performance {
 		cfg, err := marshalJSON(StageConfig{
 			Command:     entry.Performance.Command.Clean(),
 			Description: entry.Performance.Description,
@@ -157,7 +165,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Artifacts:   entry.Performance.Artifacts,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindPerformance,
@@ -174,7 +182,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 	// runs nothing): its status and counts are the cases' aggregate, and each
 	// case is a task of its own with its own log, attempt and artifacts — so
 	// the cases run in parallel and keep their history across dispatches.
-	if len(entry.Regression) > 0 {
+	if len(entry.Regression) > 0 && decisions.regression {
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindRegressionStage,
 			NodeKey:     RegressionStageKey,
@@ -194,7 +202,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 				// Two cases with one name would fight over one node key (the
 				// identity a re-dispatch matches on): reject the graph rather
 				// than silently merging them.
-				return nil, fmt.Errorf("md-builder.yaml: duplicate regression case name %q", c.Name)
+				return nil, nil, fmt.Errorf("md-builder.yaml: duplicate regression case name %q", c.Name)
 			}
 			seen[key] = true
 			cfg, err := marshalJSON(CaseStageConfig{
@@ -207,7 +215,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 				Artifacts:   c.Artifacts,
 			})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			tasks = append(tasks, GraphTask{
 				Kind:        store.TaskKindRegressionCase,
@@ -222,7 +230,30 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 		}
 	}
 	if len(tasks) == 1 {
-		return nil, fmt.Errorf("entry defines no stages (unit/performance/regression/build)")
+		// Only the clone is left. Either the entry defines no stage at all, or
+		// the filters kept every one of them out — the second is not a broken
+		// yaml but a schedule, so it gets its own error the dispatch path turns
+		// into "this entry does not run for this event", not a failure.
+		if len(decisions.notes) > 0 {
+			return nil, decisions.notes, fmt.Errorf("%w: %s", ErrNothingToRun,
+				strings.Join(noteReasons(decisions.notes), "; "))
+		}
+		return nil, nil, fmt.Errorf("entry defines no stages (unit/performance/regression/build)")
 	}
-	return tasks, nil
+	return tasks, decisions.notes, nil
+}
+
+// ErrNothingToRun reports that a graph has no stage left to execute: the entry
+// defines nothing, or its filters kept everything out for this dispatch. The
+// dispatch path skips such an entry rather than failing the run.
+var ErrNothingToRun = errors.New("no stage to run")
+
+// noteReasons joins the reasons of a set of stage notes, for a message that has
+// to fit on one line.
+func noteReasons(notes []StageNote) []string {
+	out := make([]string, 0, len(notes))
+	for _, n := range notes {
+		out = append(out, n.Stage+": "+n.Reason)
+	}
+	return out
 }

@@ -43,7 +43,7 @@ type StageConfig struct {
 // CaseStageConfig is one regression case sub-task snapshot: the preset name
 // plus the resolved command list, workdir, timeout and artifact files.
 type CaseStageConfig struct {
-	Case        string            `json:"case"` // preset name
+	Case        string            `json:"case"`                  // preset name
 	Description string            `json:"description,omitempty"` // the case's (preset's) human label
 	Command     CommandList       `json:"command"`
 	Workdir     string            `json:"workdir,omitempty"`
@@ -52,9 +52,17 @@ type CaseStageConfig struct {
 	Artifacts   ArtifactPaths     `json:"artifacts,omitempty"`
 }
 
-// RootConfig is the root task's Config snapshot: the merged matrix entry.
+// RootConfig is the root task's Config snapshot: the merged matrix entry, plus
+// what this dispatch decided about the entry's stage filters (see filter.go).
 type RootConfig struct {
 	Entry MergedEntry `json:"entry"`
+	// Filtered names every stage the filters kept out of this dispatch's graph,
+	// with the reason: a stage that is absent because of its schedule must not
+	// read like a stage the yaml does not define.
+	Filtered []StageNote `json:"filtered,omitempty"`
+	// Event is the dispatch context the filters were matched against (nil when
+	// there was none, which means nothing was filtered).
+	Event *FilterInput `json:"event,omitempty"`
 }
 
 // marshalJSON is the shared JSON encoder for config snapshots.

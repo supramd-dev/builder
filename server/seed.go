@@ -632,7 +632,9 @@ func appendDemoLog(s *store.Store, node *store.Task, lines []string) error {
 // reuses the rows and opens a new attempt per node.
 func upsertDemoGraph(s *store.Store, env *store.TestEnvironment, commit *store.Commit) (map[string]*store.Task, error) {
 	entry := demoEntry()
-	graph, err := runner.BuildTaskGraph(&entry)
+	// Nil filter input: the demo seeds a graph for whatever event it records,
+	// and its entry carries no stage filters anyway.
+	graph, _, err := runner.BuildTaskGraph(&entry, nil)
 	if err != nil {
 		return nil, err
 	}

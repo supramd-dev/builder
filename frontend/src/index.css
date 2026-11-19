@@ -652,6 +652,42 @@ textarea.form-control:focus {
   flex: 1 1 20rem;
 }
 
+/* The stages a dispatch's md-builder.yaml `only:` blocks kept out: a muted
+   note under the graph, so a short graph does not read as a yaml that does not
+   define the stage. */
+.task-filtered {
+  margin: 0.5rem 0 1rem;
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid var(--border);
+  background: var(--bg-alt);
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.task-filtered-head {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+
+.task-filtered ul {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+/* The "respect the yaml's stage filters" switch under the ref row: a checkbox
+   with its label on one line, like the run-language options. */
+.yaml-trigger-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.5rem 0 0.25rem;
+  font-size: 0.875rem;
+}
+
+.yaml-trigger-filter input[type="checkbox"] {
+  margin: 0;
+}
+
 .run-language-buttons {
   display: flex;
   gap: 1rem;

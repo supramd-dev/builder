@@ -24,7 +24,7 @@ func sampleEntry() *MergedEntry {
 }
 
 func TestBuildTaskGraphShape(t *testing.T) {
-	tasks, err := BuildTaskGraph(sampleEntry())
+	tasks, _, err := BuildTaskGraph(sampleEntry(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestBuildTaskGraphArtifactsPassthrough(t *testing.T) {
 	entry.Unit.Artifacts = ArtifactPaths{"build/test_detail.xml", "build/extra.json"}
 	entry.Regression[0].Artifacts = ArtifactPaths{"reg/results.json"}
 	entry.Regression[0].Workdir = "regression/heat"
-	tasks, err := BuildTaskGraph(entry)
+	tasks, _, err := BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestBuildTaskGraphBuildCommandPassthrough(t *testing.T) {
 	entry := sampleEntry()
 	entry.Build = BuildConfig{Command: CommandList{"./build.sh --cuda"}}
 	entry.Regression = nil
-	tasks, err := BuildTaskGraph(entry)
+	tasks, _, err := BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestBuildTaskGraphNoBuild(t *testing.T) {
 	entry := sampleEntry()
 	entry.Build = BuildConfig{}
 	entry.Regression = nil
-	tasks, err := BuildTaskGraph(entry)
+	tasks, _, err := BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestBuildTaskGraphNoBuild(t *testing.T) {
 }
 
 func TestBuildTaskGraphNil(t *testing.T) {
-	if _, err := BuildTaskGraph(nil); err == nil {
+	if _, _, err := BuildTaskGraph(nil, nil); err == nil {
 		t.Error("nil entry should error")
 	}
 }
@@ -198,7 +198,7 @@ func TestBuildTaskGraphDescriptionPassthrough(t *testing.T) {
 	entry.Unit.Description = "Run unit tests"
 	entry.RegressionDescription = "Run regression tests"
 	entry.Regression[0].Description = "Heat equation convergence"
-	tasks, err := BuildTaskGraph(entry)
+	tasks, _, err := BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestBuildTaskGraphPerformance(t *testing.T) {
 		Window:    "22:00-06:00",
 	}
 	entry.Regression = nil
-	tasks, err := BuildTaskGraph(entry)
+	tasks, _, err := BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +514,7 @@ func TestBuildTaskGraphPerformanceWithoutBuild(t *testing.T) {
 	entry.Unit = nil
 	entry.Regression = nil
 	entry.Performance = &EnvConfig{Command: CommandList{"./bench"}}
-	tasks, err := BuildTaskGraph(entry)
+	tasks, _, err := BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +539,7 @@ func TestBuildTaskGraphWindows(t *testing.T) {
 	entry.Performance = &EnvConfig{Command: CommandList{"./bench"}, Window: "22:00-06:00"}
 	entry.Regression[0].Window = "23:00-05:00"
 	entry.Regression[1].Window = "23:00-05:00"
-	tasks, err := BuildTaskGraph(entry)
+	tasks, _, err := BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +566,7 @@ func TestBuildTaskGraphWindows(t *testing.T) {
 	// Cases on different windows have no shared value to show on the
 	// container, so it carries none rather than a misleading one.
 	entry.Regression[1].Window = "01:00-03:00"
-	tasks, err = BuildTaskGraph(entry)
+	tasks, _, err = BuildTaskGraph(entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

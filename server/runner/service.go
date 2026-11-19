@@ -39,6 +39,9 @@ type Service struct {
 	Clone      RepoCloner                                                                            // server-side source acquisition
 	FetchYAML  YAMLFetcher                                                                           // reads md-builder.yaml at a commit (tests inject)
 	ResolveRef func(ctx context.Context, repoURL, ref string, creds *GitCredentials) (string, error) // ref → SHA for manual dispatch (tests inject)
+	// RefNames lists a remote's refs, for telling a branch from a tag when a
+	// manual dispatch's stage filters need to know (tests inject).
+	RefNames func(ctx context.Context, repoURL string, creds *GitCredentials) ([]string, error)
 
 	// Workers is the scheduling pool size (0 = defaultWorkers). main sets
 	// it from the configuration's worker section.

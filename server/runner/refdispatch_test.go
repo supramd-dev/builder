@@ -70,7 +70,7 @@ matrix:
 `), nil
 	}
 
-	commit, res := svc.DispatchForRef(testContext(), "v1.2")
+	commit, res := svc.DispatchForRef(testContext(), "v1.2", false)
 	if res.Err != nil {
 		t.Fatalf("dispatch: %v", res.Err)
 	}
@@ -109,7 +109,7 @@ matrix:
 	}
 
 	// Re-trigger the same ref: same commit row, same graphs requeued.
-	commit2, res2 := svc.DispatchForRef(testContext(), "v1.2")
+	commit2, res2 := svc.DispatchForRef(testContext(), "v1.2", false)
 	if res2.Err != nil {
 		t.Fatalf("re-dispatch: %v", res2.Err)
 	}
@@ -180,7 +180,7 @@ matrix:
 `), nil
 	}
 
-	commit, res := svc.DispatchForRef(testContext(), "main")
+	commit, res := svc.DispatchForRef(testContext(), "main", false)
 	if res.Err != nil {
 		t.Fatalf("dispatch: %v", res.Err)
 	}
@@ -250,7 +250,7 @@ func TestDispatchForRefBadRef(t *testing.T) {
 		return "", context.DeadlineExceeded
 	}
 
-	_, res := svc.DispatchForRef(testContext(), "no-such-branch")
+	_, res := svc.DispatchForRef(testContext(), "no-such-branch", false)
 	if res.Err == nil {
 		t.Fatal("unresolvable ref must error")
 	}
@@ -269,7 +269,7 @@ func TestDispatchForRefNoRepo(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 
 	svc := &Service{Store: s}
-	_, res := svc.DispatchForRef(testContext(), "")
+	_, res := svc.DispatchForRef(testContext(), "", false)
 	if res.Err == nil || !strings.Contains(res.Err.Error(), "no code repository") {
 		t.Fatalf("want no-code-repo error, got %v", res.Err)
 	}
