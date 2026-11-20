@@ -990,8 +990,11 @@ the tail of the summary, not the summary itself.
 ## Running the matrix locally
 
 `md-builder run` runs one matrix entry **on the machine it is started on** —
-no server, no database, no SSH, no clone. Start it in a directory that already
-holds the code and the yaml (the clone is taken as done):
+no server, no database, no SSH, no clone. It is **offline**: it contacts
+nothing, reports nothing, and leaves no trace outside its artifact directory,
+so it works with no network and its outcome is exactly what it prints and
+writes. Start it in a directory that already holds the code and the yaml (the
+clone is taken as done):
 
 ```sh
 md-builder run                        # asks which entry, then runs it

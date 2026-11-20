@@ -210,8 +210,11 @@ export MD_BUILDER_DSN='postgres://user:pass@localhost:5432/mdbuilder?sslmode=dis
 ## Running a matrix entry locally
 
 `md-builder run` runs one entry of a `md-builder.yaml` on the machine you are
-on — no server, no database, no SSH, no clone. Start it from a directory that
-already holds the code and the yaml (the clone is taken as done):
+on — no server, no database, no SSH, no clone. It is **offline**: it makes no
+network request and records nothing, so it works on a laptop with no route to
+the server, and its result is whatever it leaves in the artifact directory.
+Start it from a directory that already holds the code and the yaml (the clone
+is taken as done):
 
 ```sh
 cd /path/to/checked-out/code

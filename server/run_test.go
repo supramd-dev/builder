@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -99,12 +103,16 @@ func TestLocalRunStagePlan(t *testing.T) {
 		t.Fatalf("regression case = %+v", last)
 	}
 
-	// -stage selects a subset; an entry without a build leaves its test stages
-	// ungated.
+	// -stage selects a subset. The plan still records what each stage waits
+	// for (the graph says unit waits for build), but a dependency the caller
+	// left out is simply not in the plan — so nothing gates it, and unit runs.
 	lr = newTestLocalRun(t, localRunOptions{CodeDir: dir, EntryTags: "local", Stages: "unit,regression"})
 	stages = lr.localStages(lr.entry)
-	if len(stages) != 2 || stages[0].stage != "unit" || stages[0].needs != "" {
+	if len(stages) != 2 || stages[0].stage != "unit" {
 		t.Fatalf("filtered plan = %+v", stages)
+	}
+	if _, blocked := blockedBy(stages[0].needs, nil); blocked {
+		t.Fatalf("a stage whose dependency is not in the plan must not be blocked, needs %q", stages[0].needs)
 	}
 }
 
@@ -372,4 +380,79 @@ func TestSanitizePathSegment(t *testing.T) {
 			t.Errorf("sanitizePathSegment(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// TestLocalRunIsOffline pins the property the command is defined by: `run`
+// talks to nothing. It does not read the server config, open the database,
+// start an HTTP client or reach object storage — the only processes it starts
+// are the stage's own shell and `git rev-parse` for MD_COMMIT.
+//
+// The check parses the file rather than grepping it, so a comment saying
+// "no store.Open here" is not mistaken for the call.
+func TestLocalRunIsOffline(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "run.go", nil, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The imports a local run may need. Anything that could reach a server
+	// (net, net/http, database/sql, the API, the object-storage client, the
+	// config loader) would appear here.
+	allowed := map[string]bool{
+		"bufio": true, "errors": true, "flag": true, "fmt": true,
+		"io": true, "os": true, "os/exec": true, "path/filepath": true,
+		"sort": true, "strconv": true, "strings": true, "time": true,
+		"md-builder/server/runner": true,
+		// Only the task-kind and path constants: the assertions below check
+		// that nothing here opens or holds a Store.
+		"md-builder/server/store": true,
+	}
+	for _, imp := range file.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			t.Fatalf("import path %s: %v", imp.Path.Value, err)
+		}
+		if !allowed[path] {
+			t.Errorf("run.go imports %q: a local run must not talk to the server", path)
+		}
+	}
+
+	// No *store.Store value, no store.Open call: the store package is here for
+	// constants only.
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.SelectorExpr:
+			if id, ok := v.X.(*ast.Ident); ok && id.Name == "store" {
+				switch v.Sel.Name {
+				case "Open", "Store":
+					t.Errorf("run.go references store.%s: a local run must not touch the database",
+						v.Sel.Name)
+				}
+			}
+		}
+		return true
+	})
+
+	// The only processes it starts: a stage's bash, and git for MD_COMMIT.
+	want := map[string]bool{"bash": true, "git": true}
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Command" {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); !ok || id.Name != "exec" {
+			return true
+		}
+		if name, ok := call.Args[0].(*ast.BasicLit); ok {
+			if prog, err := strconv.Unquote(name.Value); err == nil && !want[prog] {
+				t.Errorf("run.go starts %q, which an offline run has no business starting", prog)
+			}
+		}
+		return true
+	})
 }

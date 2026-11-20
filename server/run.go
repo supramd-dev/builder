@@ -3,6 +3,16 @@ package main
 // The `run` subcommand: run a md-builder.yaml matrix entry on the machine the
 // binary runs on, without the server, the database, SSH or a clone.
 //
+// It is OFFLINE by contract: it talks to nothing. No HTTP, no database, no
+// object storage, no server config file — starting it on a laptop with no
+// network is the normal case, and the only processes it starts are the
+// stage's own shell and `git rev-parse` (for MD_COMMIT, and only when the
+// directory is a repository). Nothing is recorded anywhere: the run leaves
+// its output in the artifact directory and exits. That is also why nothing in
+// this file constructs a *store.Store — the store package is imported for
+// the task-kind constants the stage plan is spelled in, not to open anything.
+// TestLocalRunIsOffline asserts the property.
+//
 // It is the local counterpart of one matrix cell. The directory it is started
 // in already holds the code (the clone is taken as done) and the
 // md-builder.yaml, so the command only has to do what the runner does after
@@ -59,7 +69,8 @@ func runSubcommand() int {
 			"already holds the code (the clone is taken as done) and the yaml. Stage\n"+
 			"commands run exactly as the runner would run them on an environment: same\n"+
 			"workdir semantics, same MD_* variables, same timeout wrappers, same env and\n"+
-			"variables exports. Artifacts are copied into the artifact directory.\n\n")
+			"variables exports. Artifacts are copied into the artifact directory.\n\n"+
+			"Offline: no server, no database, no network. Nothing is reported back.\n\n")
 		fs.PrintDefaults()
 	}
 	yamlPath := fs.String("yaml", defaultRunYAML, "path of the md-builder.yaml to read")
@@ -374,81 +385,131 @@ type localStage struct {
 	workdir   string
 	timeout   int
 	artifacts runner.ArtifactPaths
-	// needs is the stage this one waits for ("": the start of the run). It
-	// mirrors the task graph: unit/performance/regression cases all depend on
-	// the build when the entry has one, and on nothing (the clone being taken
-	// as done) when it does not.
+	// needs is the stage this one waits for ("" = nothing: the graph's
+	// dependency was the clone, which a local run takes as done).
 	needs string
+	// ignored is set when the yaml's stage filter kept the stage out. Only a
+	// filtered dispatch carries it; an offline run passes no filter input, so
+	// this stays empty — it is here so a future `-event`/`-branch` flag can
+	// reuse the plan unchanged.
+	ignored string
 }
 
-// localStages resolves the entry into the ordered list of stages to run. The
-// order and the dependency edges are the task graph's (runner.BuildTaskGraph),
-// so a local run and a dispatched one agree on what waits for what; the
-// regression stage's cases run in preset order rather than in parallel, which
-// is the one deliberate difference (a local run is one process on one machine,
-// and interleaved output from several cases is unreadable).
+// localStages resolves the entry into the ordered list of stages to run.
+//
+// The list is the task graph's, not a second opinion about it:
+// runner.BuildTaskGraph decides which stages an entry has, in what order, and
+// what waits for what, and this only maps each node onto the command to run
+// here. A local run and a dispatched one therefore cannot drift — the clone
+// node is the one node dropped, because the checkout is the premise of the
+// command. A nil filter input means no stage is filtered: there is no event
+// and no branch in an offline run to judge one by.
+//
+// The ordering is the graph's creation order, and the cases of one regression
+// stage run one after another rather than in parallel: one process on one
+// machine, and interleaved output from several cases is unreadable. That is
+// the only difference from a dispatched graph.
 func (lr *localRun) localStages(entry *runner.MergedEntry) []localStage {
+	graph, _, err := runner.BuildTaskGraph(entry, nil)
+	if err != nil {
+		// The stage list came from a yaml ParseConfig already accepted, so the
+		// only way here is a graph the runner itself would refuse (duplicate
+		// case names): report it as "nothing to run" rather than guess.
+		return nil
+	}
 	on := func(name string) bool { return lr.stages == nil || lr.stages[name] }
 
+	// Names of the nodes by placeholder index, so a node's dependency can be
+	// spelled as the stage it waits for.
+	names := make([]string, len(graph))
+	for i := range graph {
+		names[i] = stageOfKind(graph[i].Kind)
+	}
+
 	var stages []localStage
-	if !entry.Build.Command.IsEmpty() && on("build") {
-		stages = append(stages, localStage{
-			name:      "build",
-			stage:     "build",
-			kind:      store.TaskKindBuild,
-			command:   entry.Build.Command.Clean(),
-			workdir:   entry.Build.Workdir,
-			timeout:   runner.ResolveStageTimeout(0, entry),
-			artifacts: entry.Build.Artifacts.Clean(),
-		})
-	}
-	// The dependency of every test stage: the build when the run has one,
-	// else nothing.
-	gate := ""
-	if len(stages) > 0 {
-		gate = "build"
-	}
-	if entry.Unit != nil && on("unit") {
-		stages = append(stages, localStage{
-			name:      "unit tests",
-			stage:     "unit",
-			kind:      store.TaskKindUnit,
-			command:   entry.Unit.Command.Clean(),
-			workdir:   entry.Unit.Workdir,
-			timeout:   runner.ResolveStageTimeout(entry.Unit.Timeout, entry),
-			artifacts: entry.Unit.Artifacts.Clean(),
-			needs:     gate,
-		})
-	}
-	if entry.Performance != nil && on("performance") {
-		stages = append(stages, localStage{
-			name:      "performance tests",
-			stage:     "performance",
-			kind:      store.TaskKindPerformance,
-			command:   entry.Performance.Command.Clean(),
-			workdir:   entry.Performance.Workdir,
-			timeout:   runner.ResolveStageTimeout(entry.Performance.Timeout, entry),
-			artifacts: entry.Performance.Artifacts.Clean(),
-			needs:     gate,
-		})
-	}
-	if on("regression") {
-		for i := range entry.Regression {
-			c := &entry.Regression[i]
-			stages = append(stages, localStage{
-				name:      "regression: " + c.Name,
-				stage:     "regression",
-				kind:      store.TaskKindRegressionCase,
-				caseName:  c.Name,
-				command:   c.Command.Clean(),
-				workdir:   c.Workdir,
-				timeout:   runner.ResolveStageTimeout(c.Timeout, entry),
-				artifacts: c.Artifacts.Clean(),
-				needs:     gate,
-			})
+	for i := range graph {
+		node := &graph[i]
+		if node.Kind == store.TaskKindClone {
+			continue // the checkout is taken as done
 		}
+		if store.TaskKindVirtual(node.Kind) {
+			// The regression container runs nothing: its cases are the work.
+			// It is still in `names`, so a case that named it as a dependency
+			// would resolve — but cases depend on the build, not on it.
+			continue
+		}
+		stage := stageOfKind(node.Kind)
+		if !on(stage) {
+			continue
+		}
+		ls := localStage{
+			name:    node.Name,
+			stage:   stage,
+			kind:    node.Kind,
+			needs:   dependencyStage(node.Deps, names),
+			ignored: node.Ignored,
+		}
+		if node.Kind == store.TaskKindRegressionCase {
+			ls.caseName = strings.TrimPrefix(node.NodeKey, store.TaskKindRegressionStage+":")
+		}
+		ls.command, ls.workdir, ls.timeout, ls.artifacts = lr.stageConfig(entry, node.Kind, ls.caseName)
+		stages = append(stages, ls)
 	}
 	return stages
+}
+
+// stageOfKind maps a task kind to the stage name the command line uses.
+func stageOfKind(kind string) string {
+	switch kind {
+	case store.TaskKindRegressionCase, store.TaskKindRegressionStage:
+		return "regression"
+	default:
+		return kind
+	}
+}
+
+// dependencyStage spells the stage a node waits for: the graph's dependency
+// placeholder resolved to the dependency's stage name, or "" when the node
+// depends on the clone (which a local run takes as done).
+func dependencyStage(deps []int64, names []string) string {
+	for _, d := range deps {
+		if d < store.TaskSubPlaceholderBase {
+			continue
+		}
+		idx := int(d - store.TaskSubPlaceholderBase)
+		if idx < 0 || idx >= len(names) {
+			continue
+		}
+		if names[idx] == store.TaskKindClone {
+			continue // satisfied before the run starts
+		}
+		return names[idx]
+	}
+	return ""
+}
+
+// stageConfig reads one stage's command, workdir, timeout and artifact files
+// off the merged entry — the same fields the runner's node snapshots carry.
+func (lr *localRun) stageConfig(entry *runner.MergedEntry, kind, caseName string) (runner.CommandList, string, int, runner.ArtifactPaths) {
+	switch kind {
+	case store.TaskKindBuild:
+		return entry.Build.Command.Clean(), entry.Build.Workdir,
+			runner.ResolveStageTimeout(0, entry), entry.Build.Artifacts.Clean()
+	case store.TaskKindUnit:
+		// BuildTaskGraph only emits the node when the entry defines it.
+		return entry.Unit.Command.Clean(), entry.Unit.Workdir,
+			runner.ResolveStageTimeout(entry.Unit.Timeout, entry), entry.Unit.Artifacts.Clean()
+	case store.TaskKindPerformance:
+		return entry.Performance.Command.Clean(), entry.Performance.Workdir,
+			runner.ResolveStageTimeout(entry.Performance.Timeout, entry), entry.Performance.Artifacts.Clean()
+	}
+	for i := range entry.Regression {
+		if c := &entry.Regression[i]; c.Name == caseName {
+			return c.Command.Clean(), c.Workdir,
+				runner.ResolveStageTimeout(c.Timeout, entry), c.Artifacts.Clean()
+		}
+	}
+	return nil, "", runner.ResolveStageTimeout(0, entry), nil
 }
 
 // run executes the chosen entry's stages and writes a report. It is the

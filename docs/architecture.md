@@ -902,8 +902,11 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
 
 手动派发**不豁免任何规则**：时间段照样生效，依赖关系照样生效。
 
-**第三条路：本机跑**（`md-builder run`，`server/run.go`）。它不经过 API、数据库、
-SSH 和对象存储，也不需要 clone——启动目录里已经有代码和 `md-builder.yaml`。它复用
+**第三条路：本机跑**（`md-builder run`，`server/run.go`）。它是**离线**的：不发起
+任何 HTTP 请求、不打开数据库、不读服务端配置、不碰对象存储，也不上报任何结果——
+启动目录里已经有代码和 `md-builder.yaml`，跑完把输出留在工件目录里就退出。它启
+动的进程只有阶段自己的 bash 和取 `MD_COMMIT` 的 `git rev-parse`（且仅当目录是仓库
+时）；`TestLocalRunIsOffline` 把这条性质钉成断言。它复用
 的是"不能漂移"的那部分：`runner.ParseConfig` 解析（同样的严格解码、默认值合并、
 校验），`runner.BuildTaskGraph` 决定的阶段顺序与依赖边，以及每个阶段都由
 `runner.BuildStageScript` 生成脚本（同样的导言、`MD_*`、workdir 语义、每条命令一层
