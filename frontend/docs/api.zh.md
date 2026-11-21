@@ -305,6 +305,43 @@ Artifact 归属产出它的那次尝试:单元测试运行的结果文件挂在�
 跳过。站点配置了代码仓库时,只看到该仓库的历史。`days` / `environment`
 非法时返回 `400`。
 
+### 分析(汇总文件)
+
+`POST /api/performance/analyze` 把当前窗口折叠成**一份汇总文件**并保存
+(对象存储里的字节 + 一行元数据)。它会**替换**上一份分析:站点始终只有
+一份“当前的”汇总。
+
+```
+POST /api/performance/analyze
+{ "days": 180, "environment": 1 }   // 都可省略:180 天、所有机器
+```
+
+```json
+{
+  "summary": { "id": 3, "generatedAt": "2026-11-20T02:14:00Z",
+               "windowDays": 180, "since": "2026-05-24T…",
+               "environmentId": 1, "environment": "cpu-node-1",
+               "cases": 4, "points": 812, "size": 20481,
+               "createdBy": "alice",
+               "downloadPath": "/api/performance/summaries/3/download" },
+  "cases": 4, "points": 812, "truncated": false
+}
+```
+
+**权限:管理员,或至少拥有一台环境的属主。**任何已登录用户都能读历史、
+下载汇总;替换站点的那份分析只开放给已经被信任可以跑测试的人。否则
+`403`;服务端没有配置汇总存储时为 `503`。
+
+文件格式(`schema: 1`,每个 case 的每个指标带完整的逐环境点序列和
+`stats`)见[测试矩阵 → 分析历史](#/docs/test-matrix)。页面上传汇总文件
+画图时读的就是同一形状。
+
+| 方法 | 路径 | 含义 |
+|---|---|---|
+| GET | `/api/performance/summaries?limit=1..200` | 已保存的分析,最新在前(通常是零或一条) |
+| GET | `/api/performance/summaries/{id}` | 文件文本,形如 `{"id": …, "content": "…"}` |
+| GET | `/api/performance/summaries/{id}/download` | 同样字节作为附件下载(`performance-summary-<时间>.json`) |
+
 ## 脚本执行(交互式)
 
 除自动任务图外,环境还接受来自 **Run command** 页面的临时命令和脚本:

@@ -26,6 +26,10 @@ type Loader interface {
 	// GetSiteConfig returns the site configuration, whose CodeRepo scopes the
 	// history to the repository this site tests.
 	GetSiteConfig() (*store.SiteConfig, error)
+	// OwnedEnvironmentCount is how many environments an account owns: the
+	// analyze route's permission test ("may this caller replace the site's
+	// analysis?"), phrased as the one number it needs.
+	OwnedEnvironmentCount(ownerID int64) (int64, error)
 }
 
 const (

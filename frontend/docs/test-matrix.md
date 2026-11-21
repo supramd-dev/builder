@@ -749,6 +749,66 @@ code.
   and the metric are selector options. A site that configures its code
   repository shows only that repository's history.
 
+#### The run detail page
+
+A performance run's detail page parses its series files **in the
+browser** and renders each report as a case × metric table — the same
+treatment the unit stage's results files get: one row per case, one
+column per metric, each value with its unit, and `↑` / `↓` on the column
+depending on which direction is the good one. A series file that is not
+a report is skipped silently; one that claims to be a report and is
+malformed is listed with its reason. Nothing is stored: the page reads
+the artifacts it already has.
+
+#### Analyzing the history
+
+The **Analyze history** button folds the current window into one
+**summary file** and keeps it on the server (object storage, with a
+metadata row). Unlike the live page, which reads at most a couple of
+thousand artifacts per request, the file is made to be read offline:
+
+```json
+{
+  "schema": 1,
+  "generatedAt": "2026-9-02T00:00:00Z",
+  "window": { "days": 180, "since": "2026-03-06T...", "environmentId": 2 },
+  "cases": [
+    { "name": "nvt-1000",
+      "metrics": [
+        { "name": "throughput", "unit": "step/s", "better": "higher",
+          "environments": [
+            { "environmentId": 2, "environment": "gpu-a100",
+              "points": [ { "at": "...", "commitId": 11, "sha": "abc",
+                            "value": 1523.4, "samples": 2 } ],
+              "stats": { "count": 42, "first": 1400.0, "last": 1523.4,
+                         "min": 1390.1, "max": 1540.9, "median": 1480.2,
+                         "change": 123.4, "changePercent": 8.81 } } ] } ] }
+  ]
+}
+```
+
+- Every case, every metric, **every point** — the full series, not just
+  statistics, so a reader can redraw the history without the artifacts.
+- `stats` is convenience: count, first/last, min/max/median, and the
+  change from the window's first measurement to its last.
+- `ignored` lists the files the analysis could not read, like the live
+  page does.
+
+A new analysis **replaces** the previous one: the site has one current
+summary, not a pile of overlapping windows. Download it first if you
+want to keep a snapshot; the list shows the current file's window, size
+and generation time.
+
+**Chart a summary file** (any downloaded one) uploads it back and draws
+it with the same charts, without reading a single artifact — useful when
+the history is old or the machines are gone. An uploaded file is a view:
+the page says so, and one click returns to the live history.
+
+Regenerating the analysis is limited to **administrators and
+environment owners** — the people already trusted to run tests — because
+it replaces what the whole site sees. Reading the history and charting
+an uploaded file stay open to every signed-in user.
+
 ### Plot artifacts (`*.plot.json` / `*.plotly.json`)
 
 A regression case's artifacts may include **plot figures**: files whose

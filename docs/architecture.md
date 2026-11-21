@@ -403,6 +403,23 @@ GORM 会跳过带默认值的零值字段。
 `UpsertTaskGraph`（`task.go:259`）按 `node_key` 匹配既有节点；**退休的节点
 永不删除**（`task.go:420`），这样历史结果还能看。
 
+#### `performance_summaries` — `PerformanceSummary`（`server/store/performancesummary.go`）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `id` | int64 PK | |
+| `object_key` | string | 非空，默认空串；汇总文件的 MinIO key（`<prefix>/performance-summaries/<unixnano>.json`） |
+| `size` | int64 | 非空，默认 0 |
+| `window_days` / `since` | int / time.Time | 分析覆盖的窗口 |
+| `environment_id` / `environment_name` | int64 / string | 0 = 所有机器 |
+| `cases` / `points` | int | 文件里有多少 case、多少个测量点（列表页直接读这两列，不读文件） |
+| `generated_at` / `created_by` | time.Time / string | 谁在什么时候生成的 |
+| `created_at` | time.Time | |
+
+**键故意不在 `runs/` 下**：`SweepOrphanObjects` 会删掉 `runs/` 前缀下没有被数据库
+引用的对象，汇总文件由自己这一行引用，放进去会被当孤儿清掉。一次分析替换上一份：
+`DeletePerformanceSummaries` 先删对象再删行——先删行会留下没人能再命名的对象。
+
 #### `test_runs` — `TestRun`（`server/store/testrun.go:93`）
 
 一次尝试 = 一行。虚拟节点没有运行。
@@ -666,6 +683,8 @@ site_configs                    独立单行
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
+| POST | `/api/performance/analyze` | 管理员或环境属主 | 把当前窗口折叠成一份汇总文件并**替换**上一份（对象存储 + `performance_summaries` 行） |
+| GET | `/api/performance/summaries`、`/summaries/{id}`、`/summaries/{id}/download` | 登录 | 列出/读取/下载已保存的分析文件 |
 | GET | `/api/performance?days=<1..3650>&environment=<id>` | 登录 | 窗口内（按 `commits.pushed_at`，默认 180 天）全部 performance 运行的 `series` 工件，逐个按报告 schema 解析、再按（case, 指标, 环境, 提交）取中位数聚合成点；由 `server/performance` 包实现，见 §7.7 |
 
 响应里带 `environments`（出现过的机器）、`cases`（每个 case 有哪些指标与单位）、
@@ -985,6 +1004,13 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
 写侧与别的阶段一样（§7.3）：`performance` 阶段的命令跑完，按
 `performance.artifacts` 把文件作为 `series` 工件上传，**runner 不解析它们**。
 所以换一套报告格式不需要动 runner，只需要动下面第 3 步。
+
+分析（`POST /api/performance/analyze`）走同一条读路径，把它折叠成**一份汇总文件**：
+每个 case 的每个指标、每个环境的**完整点序列**加 `stats`，写进对象存储并落一行
+`performance_summaries`。新分析**替换**上一份（站点只有一份“当前的”），所以列表
+通常只有一条；权限是管理员或环境属主，与派发测试的信任边界一致。文件可以被前端
+上传回来用同一套图表渲染（`parsePerformanceSummary` → `History` 形状），因此历史很
+旧、原始工件已被 GC 掉时仍然可看。
 
 读侧三步全在 `server/performance` 包内（§3.2）：
 

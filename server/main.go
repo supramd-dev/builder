@@ -235,7 +235,7 @@ func main() {
 	// aggregation and the route all live there, and the API package lends it
 	// the "signed-in users only" wrapper. Removing the feature is removing
 	// these two lines and the package.
-	performance.New(s).Register(mux, apiServer.AuthMiddleware)
+	performance.New(s, s).Register(mux, apiServer.AuthMiddleware, apiServer.CallerFrom)
 
 	// --- Static frontend assets (with SPA fallback) ---
 	distDir := resolveDistDir(cfg.Dist)

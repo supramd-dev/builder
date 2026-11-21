@@ -371,6 +371,45 @@ without a `schema` key is not a report and is skipped without a word. A
 site that configures a code repository sees only that repository's
 history. An invalid `days` or `environment` is `400`.
 
+### Analysis (summary files)
+
+`POST /api/performance/analyze` folds the window into one summary file and
+keeps it — object storage bytes plus a metadata row. It **replaces** the
+previous analysis: the site has one current summary.
+
+```
+POST /api/performance/analyze
+{ "days": 180, "environment": 1 }   // both optional: 180 days, every machine
+```
+
+```json
+{
+  "summary": { "id": 3, "generatedAt": "2026-11-20T02:14:00Z",
+               "windowDays": 180, "since": "2026-05-24T…",
+               "environmentId": 1, "environment": "cpu-node-1",
+               "cases": 4, "points": 812, "size": 20481,
+               "createdBy": "alice",
+               "downloadPath": "/api/performance/summaries/3/download" },
+  "cases": 4, "points": 812, "truncated": false
+}
+```
+
+**Permission: an administrator, or the owner of at least one environment.**
+Everyone signed in may read the history and download a summary; replacing
+the site's analysis is limited to the people already trusted to run tests.
+`403` otherwise; `503` when the server was started without a summary writer.
+
+The file's format (`schema: 1`, every case's metrics with their full point
+series per environment plus `stats`) is documented in
+[Test matrix → Analyzing the history](#/docs/test-matrix). It is the same
+shape the page re-reads when it charts an uploaded file.
+
+| Method | Path | Meaning |
+|---|---|---|
+| GET | `/api/performance/summaries?limit=1..200` | The stored analyses, newest first (normally zero or one) |
+| GET | `/api/performance/summaries/{id}` | The file's text, as `{"id": …, "content": "…"}` |
+| GET | `/api/performance/summaries/{id}/download` | The same bytes as an attachment (`performance-summary-<time>.json`) |
+
 ## Script execution (interactive)
 
 Besides the automatic task graphs, environments accept ad-hoc commands

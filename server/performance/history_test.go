@@ -19,6 +19,9 @@ type fakeLoader struct {
 	content map[int64]string
 	readErr map[int64]error
 	cfg     *store.SiteConfig
+	// ownedEnvs is what OwnedEnvironmentCount answers, for the analyze
+	// permission test.
+	ownedEnvs int64
 
 	reads int // how many artifacts were fetched, for the size-cap test
 }
@@ -34,6 +37,10 @@ func (f *fakeLoader) ArtifactContent(_ context.Context, a *store.TestArtifact) (
 	}
 	return []byte(f.content[a.ID]), nil
 }
+
+// OwnedEnvironmentCount is the analyze route's permission test: zero unless a
+// test says the caller owns an environment.
+func (f *fakeLoader) OwnedEnvironmentCount(int64) (int64, error) { return f.ownedEnvs, nil }
 
 func (f *fakeLoader) GetSiteConfig() (*store.SiteConfig, error) {
 	if f.cfg == nil {
@@ -82,7 +89,7 @@ func TestHistoryAggregatesRepeatedMeasurements(t *testing.T) {
 		},
 	}
 
-	h, err := New(loader).History(context.Background(), Options{Since: day(1).AddDate(0, 0, -1)})
+	h, err := New(loader, nil).History(context.Background(), Options{Since: day(1).AddDate(0, 0, -1)})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -140,7 +147,7 @@ func TestHistorySortsCasesAndMetrics(t *testing.T) {
 			{"name":"zebra","metrics":{"time":{"value":1,"unit":"s"},"rate":{"value":2,"unit":"1"}}},
 			{"name":"alpha","metrics":{"time":{"value":3,"unit":"s"}}}]}`},
 	}
-	h, err := New(loader).History(context.Background(), Options{})
+	h, err := New(loader, nil).History(context.Background(), Options{})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -167,7 +174,7 @@ func TestHistoryDistinguishesNotReportsFromBrokenReports(t *testing.T) {
 				{"name":"c","metrics":{"m":{"value":7,"unit":"s"}}}]}`,
 		},
 	}
-	h, err := New(loader).History(context.Background(), Options{})
+	h, err := New(loader, nil).History(context.Background(), Options{})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -194,7 +201,7 @@ func TestHistorySkipsOversizedArtifactsBeforeReading(t *testing.T) {
 		obs:     []store.PerformanceObservation{o},
 		content: map[int64]string{1: report(time.Now(), "c", "m", 1)},
 	}
-	h, err := New(loader).History(context.Background(), Options{})
+	h, err := New(loader, nil).History(context.Background(), Options{})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -211,7 +218,7 @@ func TestHistoryReportsUnreadableArtifacts(t *testing.T) {
 		obs:     []store.PerformanceObservation{obs(1, 1, "cpu", 1, "a", time.Now())},
 		readErr: map[int64]error{1: errors.New("bucket unreachable")},
 	}
-	h, err := New(loader).History(context.Background(), Options{})
+	h, err := New(loader, nil).History(context.Background(), Options{})
 	if err != nil {
 		t.Fatalf("a failing object read must not fail the whole page: %v", err)
 	}
@@ -228,7 +235,7 @@ func TestHistoryReportsTruncationAtTheLimit(t *testing.T) {
 	for i := 0; i < maxObservations; i++ {
 		loader.obs = append(loader.obs, obs(int64(i+1), 1, "cpu", 1, "a", time.Now()))
 	}
-	h, err := New(loader).History(context.Background(), Options{})
+	h, err := New(loader, nil).History(context.Background(), Options{})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}

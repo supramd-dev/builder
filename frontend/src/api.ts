@@ -1073,3 +1073,54 @@ export async function getPerformanceHistory(
   if (environmentId !== undefined) q.set('environment', String(environmentId))
   return api<PerformanceHistory>(`/api/performance?${q}`)
 }
+
+// PerformanceSummary is one generated analysis, as the list shows it. The file
+// itself (GET /api/performance/summaries/{id}) holds every case's metrics and
+// full point series; this is its metadata.
+export interface PerformanceSummaryRef {
+  id: number
+  generatedAt: string
+  windowDays: number
+  since: string
+  environmentId?: number
+  environment?: string
+  cases: number
+  points: number
+  size: number
+  createdBy?: string
+  downloadPath: string
+}
+
+// analyzePerformance generates a new analysis of the window (which replaces
+// the site's previous one — the server keeps exactly one) and returns its
+// metadata. Claims a machine to scope it.
+export async function analyzePerformance(
+  days: number,
+  environmentId?: number,
+): Promise<{ summary: PerformanceSummaryRef; cases: number; points: number; truncated: boolean }> {
+  return api('/api/performance/analyze', {
+    method: 'POST',
+    body: JSON.stringify({ days, environment: environmentId ?? 0 }),
+  })
+}
+
+// listPerformanceSummaries returns the stored analyses, newest first (there is
+// normally at most one).
+export async function listPerformanceSummaries(limit = 50): Promise<PerformanceSummaryRef[]> {
+  const res = await api<{ summaries: PerformanceSummaryRef[] }>(
+    `/api/performance/summaries?limit=${limit}`,
+  )
+  return res.summaries
+}
+
+// getPerformanceSummary fetches one analysis file's text, for charting it
+// without reading the artifacts again.
+export async function getPerformanceSummary(id: number): Promise<string> {
+  const res = await api<{ id: number; content: string }>(`/api/performance/summaries/${id}`)
+  return res.content
+}
+
+// performanceSummaryDownloadUrl is the direct download of one analysis file.
+export function performanceSummaryDownloadUrl(id: number): string {
+  return `/api/performance/summaries/${id}/download`
+}

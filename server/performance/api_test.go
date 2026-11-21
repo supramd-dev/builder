@@ -25,7 +25,7 @@ func newTestServer(t *testing.T) (*store.Store, *http.ServeMux) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	mux := http.NewServeMux()
-	New(st).Register(mux, api.New(st).AuthMiddleware)
+	New(st, st).Register(mux, api.New(st).AuthMiddleware, nil)
 	return st, mux
 }
 
