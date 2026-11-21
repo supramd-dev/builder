@@ -61,12 +61,48 @@ func obs(artifactID int64, envID int64, envName string, commitID int64, sha stri
 	}
 }
 
-// report builds a one-case, one-metric report dated at at.
+// pointsOfJSON returns the API response's points of one metric, in order — the
+// wire type, unlike pointsOf's domain type.
+func pointsOfJSON(points []historyPointJSON, metric string) []historyPointJSON {
+	out := make([]historyPointJSON, 0, len(points))
+	for _, p := range points {
+		if p.Metric == metric {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// pointsOf returns the points of one metric, in the history's order.
+func pointsOf(points []Point, metric string) []Point {
+	out := make([]Point, 0, len(points))
+	for _, p := range points {
+		if p.Metric == metric {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// benchFile builds a Google Benchmark JSON file with one case, dated at at,
+// whose extra numeric column carries value.
+func benchFile(at time.Time, caseName, extra string, value float64) string {
+	number := strconv.FormatFloat(value, 'f', -1, 64)
+	return `{"context":{"date":"` + at.Format(time.RFC3339) + `"},"benchmarks":[
+		{"name":"` + caseName + `","real_time":` + number + `,"cpu_time":` + number +
+		`,"time_unit":"ms","` + extra + `":` + number + `}]}`
+}
+
+// report builds a Google Benchmark JSON file with one case and one extra
+// numeric metric, dated at at. A Google Benchmark entry writes its own time
+// columns too; the fixture keeps them so the parsed report is the shape a real
+// file produces (the history then has both, which is what the tests expect to
+// see folded per metric).
 func report(at time.Time, caseName, metric string, value float64) string {
 	number := strconv.FormatFloat(value, 'f', -1, 64)
-	return `{"schema":1,"date":"` + at.Format(time.RFC3339) + `","cases":[
-		{"name":"` + caseName + `","metrics":{"` + metric + `":{"value":` +
-		number + `,"unit":"s"}}}]}`
+	return `{"context":{"date":"` + at.Format(time.RFC3339) + `"},"benchmarks":[
+		{"name":"` + caseName + `","real_time":` + number + `,"cpu_time":` + number +
+		`,"time_unit":"s","` + metric + `":` + number + `}]}`
 }
 
 func TestHistoryAggregatesRepeatedMeasurements(t *testing.T) {
@@ -94,12 +130,20 @@ func TestHistoryAggregatesRepeatedMeasurements(t *testing.T) {
 		t.Fatalf("history: %v", err)
 	}
 
-	// Three points: (cpu, commit 100) folded from two measurements, (cpu,
-	// commit 101) and (gpu, commit 101). The fold is a median.
-	if len(h.Points) != 3 {
-		t.Fatalf("got %d points, want 3: %+v", len(h.Points), h.Points)
+	// A Google Benchmark entry carries its own time columns, so each case has
+	// three metrics (the one the fixture adds, plus time/real and time/cpu).
+	// The fold is per metric: for each of them, (cpu, commit 100) folds two
+	// measurements, (cpu, commit 101) and (gpu, commit 101) are one each.
+	throughput := pointsOf(h.Points, "throughput")
+	if len(throughput) != 3 {
+		t.Fatalf("got %d throughput points, want 3: %+v", len(throughput), h.Points)
 	}
-	folded := h.Points[0]
+	for _, metric := range []string{MetricRealTime, MetricCPUTime} {
+		if got := pointsOf(h.Points, metric); len(got) != 3 {
+			t.Fatalf("%s: %d points, want 3", metric, len(got))
+		}
+	}
+	folded := throughput[0]
 	if folded.Environment != "cpu-node-1" || folded.CommitID != 100 {
 		t.Fatalf("points[0] = %+v, want the folded cpu point first", folded)
 	}
@@ -110,7 +154,9 @@ func TestHistoryAggregatesRepeatedMeasurements(t *testing.T) {
 	if want := time.Date(2026, 9, 1, 12, 10, 0, 0, time.UTC); !folded.At.Equal(want) {
 		t.Fatalf("folded At = %v, want %v", folded.At, want)
 	}
-	if folded.Unit != "s" || folded.Better != BetterHigher || folded.Case != "nvt" || folded.Metric != "throughput" {
+	// The fixture's extra metric has no unit in the file, so it reads as a
+	// plain count ("1") and defaults to higher-is-better.
+	if folded.Unit != "1" || folded.Better != BetterHigher || folded.Case != "nvt" || folded.Metric != "throughput" {
 		t.Fatalf("folded point lost its labels: %+v", folded)
 	}
 	if folded.SHA != "aaa" {
@@ -119,18 +165,30 @@ func TestHistoryAggregatesRepeatedMeasurements(t *testing.T) {
 
 	// Same case and metric as the folded point, so it comes next; then the
 	// other environment.
-	if h.Points[1].Environment != "cpu-node-1" || h.Points[1].Value != 30 {
-		t.Fatalf("points[1] = %+v", h.Points[1])
+	if throughput[1].Environment != "cpu-node-1" || throughput[1].Value != 30 {
+		t.Fatalf("throughput[1] = %+v", throughput[1])
 	}
-	if h.Points[2].Environment != "gpu-a100" || h.Points[2].Value != 40 {
-		t.Fatalf("points[2] = %+v", h.Points[2])
+	if throughput[2].Environment != "gpu-a100" || throughput[2].Value != 40 {
+		t.Fatalf("throughput[2] = %+v", throughput[2])
+	}
+	// The time metrics are lower-is-better, in the file's unit.
+	realTime := pointsOf(h.Points, MetricRealTime)
+	if realTime[0].Unit != "s" || realTime[0].Better != BetterLower {
+		t.Fatalf("time/real labels = %+v", realTime[0])
 	}
 
-	if len(h.Cases) != 1 || h.Cases[0].Name != "nvt" || len(h.Cases[0].Metrics) != 1 {
+	if len(h.Cases) != 1 || h.Cases[0].Name != "nvt" || len(h.Cases[0].Metrics) != 3 {
 		t.Fatalf("cases = %+v", h.Cases)
 	}
-	if m := h.Cases[0].Metrics[0]; m.Name != "throughput" || m.Unit != "s" || m.Better != BetterHigher {
-		t.Fatalf("metric info = %+v", m)
+	info := map[string]MetricInfo{}
+	for _, m := range h.Cases[0].Metrics {
+		info[m.Name] = m
+	}
+	if m := info["throughput"]; m.Unit != "1" || m.Better != BetterHigher {
+		t.Fatalf("throughput metric info = %+v", m)
+	}
+	if m := info[MetricRealTime]; m.Unit != "s" || m.Better != BetterLower {
+		t.Fatalf("time/real metric info = %+v", m)
 	}
 	if len(h.Environments) != 2 || h.Environments[0].Name != "cpu-node-1" || h.Environments[1].Name != "gpu-a100" {
 		t.Fatalf("environments = %+v", h.Environments)
@@ -143,9 +201,9 @@ func TestHistoryAggregatesRepeatedMeasurements(t *testing.T) {
 func TestHistorySortsCasesAndMetrics(t *testing.T) {
 	loader := &fakeLoader{
 		obs: []store.PerformanceObservation{obs(1, 1, "cpu", 1, "a", time.Now())},
-		content: map[int64]string{1: `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[
-			{"name":"zebra","metrics":{"time":{"value":1,"unit":"s"},"rate":{"value":2,"unit":"1"}}},
-			{"name":"alpha","metrics":{"time":{"value":3,"unit":"s"}}}]}`},
+		content: map[int64]string{1: `{"context":{"date":"2026-09-01T08:00:00Z"},"benchmarks":[
+			{"name":"zebra","real_time":1,"time_unit":"s","rate":2},
+			{"name":"alpha","real_time":3,"time_unit":"s"}]}`},
 	}
 	h, err := New(loader, nil).History(context.Background(), Options{})
 	if err != nil {
@@ -154,9 +212,18 @@ func TestHistorySortsCasesAndMetrics(t *testing.T) {
 	if len(h.Cases) != 2 || h.Cases[0].Name != "alpha" || h.Cases[1].Name != "zebra" {
 		t.Fatalf("cases = %+v", h.Cases)
 	}
+	// Sorted by name: the extra column and the two time columns.
 	metrics := h.Cases[1].Metrics
-	if len(metrics) != 2 || metrics[0].Name != "rate" || metrics[1].Name != "time" {
-		t.Fatalf("zebra metrics = %+v", metrics)
+	names := make([]string, len(metrics))
+	for i := range metrics {
+		names[i] = metrics[i].Name
+	}
+	// The fixture entry has no cpu_time, so only the real time column and the
+	// extra one are there.
+	// Byte order, not locale order: "rate" < "time/real".
+	want := []string{"rate", MetricRealTime}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("zebra metrics = %v, want %v", names, want)
 	}
 }
 
@@ -169,9 +236,10 @@ func TestHistoryDistinguishesNotReportsFromBrokenReports(t *testing.T) {
 		},
 		content: map[int64]string{
 			1: "make: nothing to be done\n",
-			2: `{"schema":1,"cases":[{"name":"c","metrics":{"m":{"value":1,"unit":"s"}}}]}`,
-			3: `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[
-				{"name":"c","metrics":{"m":{"value":7,"unit":"s"}}}]}`,
+			// Claims to be a report (it has a benchmarks array) and is
+			// unusable: its entry has no name.
+			2: `{"benchmarks":[{"real_time":1}]}`,
+			3: `{"benchmarks":[{"name":"c","real_time":7,"time_unit":"s"}]}`,
 		},
 	}
 	h, err := New(loader, nil).History(context.Background(), Options{})
@@ -186,10 +254,13 @@ func TestHistoryDistinguishesNotReportsFromBrokenReports(t *testing.T) {
 	if ig.ArtifactID != 2 || ig.RunID != 20 || ig.Name != "perf.json" {
 		t.Fatalf("ignored entry = %+v", ig)
 	}
-	if !contains(ig.Reason, "date is required") {
+	if !contains(ig.Reason, "has no name") {
 		t.Fatalf("ignored reason = %q", ig.Reason)
 	}
-	if len(h.Points) != 1 || h.Points[0].Value != 7 {
+	// The readable report contributes its real_time point (the file declares
+	// no cpu_time).
+	points := pointsOf(h.Points, MetricRealTime)
+	if len(points) != 1 || points[0].Value != 7 {
 		t.Fatalf("points = %+v", h.Points)
 	}
 }

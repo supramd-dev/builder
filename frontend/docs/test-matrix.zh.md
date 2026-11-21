@@ -618,41 +618,59 @@ build 阶段一致:文件**原样**存为 **series 工件**,runner 不读它们 
 
 #### 报告的格式
 
+报告就是 **Google Benchmark 的 JSON** 文件,即 `--benchmark_format=json`
+写出的那种:
+
+```sh
+performance:
+  command: "./bench --benchmark_format=json --benchmark_out=perf.json"
+  artifacts: ["perf.json", "bench.log"]
+```
+
 ```json
 {
-  "schema": 1,
-  "date": "2026-09-01T08:12:44+08:00",
-  "cases": [
+  "context": {
+    "date": "2026-11-21T22:41:45+08:00",
+    "host_name": "Mac-mini.local",
+    "library_version": "1.0.0",
+    "library_build_type": "release",
+    "num_cpus": 10
+  },
+  "benchmarks": [
     {
-      "name": "nvt-1000",
-      "metrics": {
-        "throughput": { "value": 1523.4, "unit": "step/s" },
-        "wall_time":  { "value": 12.4,  "unit": "s", "better": "lower" }
-      }
+      "name": "BM_EamHash/0",
+      "run_name": "BM_EamHash/0",
+      "label": "force",
+      "iterations": 200,
+      "real_time": 56.736,
+      "cpu_time": 56.721,
+      "time_unit": "ms",
+      "atom_steps/s": 282007.37,
+      "atoms": 16000,
+      "ns/day": 1.5228
     }
   ]
 }
 ```
 
-| 字段 | 必填 | 含义 |
-|---|---|---|
-| `schema` | 是 | 格式版本,当前为 `1`。它同时是"这是一个报告"的标记:没有它的 JSON 根本不会被读。 |
-| `date` | 是 | 测量发生的时间,RFC 3339 带时区偏移。它就是图表的 x 轴 —— 时间来自性能测试自身,所以同一提交重跑也区分得开。 |
-| `cases[].name` | 是 | case 的稳定名字;同一文件内唯一。 |
-| `metrics` | 是 | 非空对象:指标名 → 测量值。指标名是它跨提交的身份,请保持稳定。 |
-| `metrics.*.value` | 是 | 有限数字。 |
-| `metrics.*.unit` | 是 | 数值的单位 —— 即图表 y 轴的标注。纯计数写 `"1"`(SI 习惯),比率写 `"ratio"`,百分比写 `"%"`。 |
-| `metrics.*.better` | 否 | `"higher"`(默认)或 `"lower"`。它只标注坐标轴方向,**不会**把数值取反。 |
-| 未知字段 | — | 忽略:更新的性能测试可以自带新字段而不破坏旧页面。 |
+读取规则 —— 只有一套翻译,服务端(历史与分析)和浏览器(运行详情页)
+完全一致:
 
-每个指标都必须写成对象:裸数字没有单位,而没人写下单位的坐标轴无法
-标注。上限:最多 200 个 case、每个 case 最多 50 个指标,case 名/指标
-名/单位分别不超过 128/64/32 个字符。
+| 文件里 | 变成 |
+|---|---|
+| `context.date` | 图表的 **x 轴** —— 测量发生的时间,RFC 3339。没有可用日期时用提交的入库时间兜底。 |
+| `context.host_name`、`library_version`、`library_build_type` | 只作为运行详情页表格旁的标注。 |
+| `benchmarks[]` 的一项 | 一个 **case**,名字取 `name`(缺省回退 `run_name`)。 |
+| `real_time` / `cpu_time` | 指标 **`time/real`** 与 **`time/cpu`**,单位取文件的 `time_unit`,**越低越好**。 |
+| 其他任何数字字段(`atom_steps/s`、`atoms`、`ns/day` …) | 同名指标,单位 `"1"`,越高越好 —— 文件没给单位,编一个比留空更糟。 |
+| `name`、`run_name`、`family_index`、`per_family_instance_index`、`run_type`、`repetitions`、`repetition_index`、`threads`、`iterations`、`label`、`time_unit`、`error_*`、`big_o`、`complexity`、`aggregate_*` | **元数据**,不是测量值:把 `iterations` 画成性能指标说明不了代码的任何事。 |
+| 带 `error_occurred: true` 的项 | 一次**失败**,带它的 `error_message`;不产生数据点,运行页会列出。 |
+| 同名两项(每次重复一项) | 一个 case;报告内同名指标以先出现的为准,历史聚合会把重复项当作独立样本。 |
 
-文件里带 `schema` 键的 JSON 对象才会被当作报告读取。若它自称是报告
-却有毛病 —— 缺 `date`、指标没有单位、case 重名 —— 页面会在"无法作为
-报告读取的工件"里连同原因一并列出,而不是悄悄藏起来。没有 `schema`
-键的 JSON 不是报告,会被静默忽略。
+JSON 对象里带 `benchmarks` 数组才会被当作报告读取。若它自称是报告却
+有毛病 —— 某项不是对象、case 没有名字、某项没有任何数字字段 —— 页面
+会在"无法作为报告读取的工件"里连同原因一并列出。没有 `benchmarks`
+数组的 JSON 不是报告,会被静默忽略。
 
 文件名随意,像其他工件一样列在 `artifacts:` 下:
 

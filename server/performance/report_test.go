@@ -2,140 +2,224 @@ package performance
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestParseReportReadsTheDocumentedShape(t *testing.T) {
-	data := `{
-	  "schema": 1,
-	  "date": "2026-09-01T08:12:44+08:00",
-	  "host": "cpu-node-1",
-	  "cases": [
-	    {"name": "nvt-1000", "metrics": {
-	      "throughput": {"value": 1523.4, "unit": "step/s"},
-	      "wall_time":  {"value": 12.4, "unit": "s", "better": "lower"}}},
-	    {"name": "poisson", "metrics": {
-	      "iterations": {"value": 88, "unit": "1", "better": "HIGHER"}}}
-	  ]
-	}`
+// The report format is Google Benchmark's JSON (`--benchmark_format=json`).
+// These tests pin the translation: which columns become metrics, what unit and
+// direction they get, what a failed benchmark does, and which fields are
+// metadata rather than measurements.
 
-	r, err := ParseReport([]byte(data))
+const benchReport = `{
+  "context": {
+    "date": "2026-11-21T22:41:45+08:00",
+    "host_name": "Mac-mini.local",
+    "executable": "./cmake-build-default/benchmarks/cases/md-bench",
+    "num_cpus": 10,
+    "library_version": "1.0.0",
+    "library_build_type": "release",
+    "mpi_ranks": 1,
+    "mpi_reduce": "max"
+  },
+  "benchmarks": [
+    {
+      "name": "BM_EamHash/0",
+      "family_index": 0,
+      "per_family_instance_index": 0,
+      "run_name": "BM_EamHash/0",
+      "run_type": "iteration",
+      "repetitions": 1,
+      "repetition_index": 0,
+      "threads": 1,
+      "label": "force",
+      "iterations": 200,
+      "real_time": 56.7361062499549,
+      "cpu_time": 56.721363335,
+      "time_unit": "ms",
+      "atom_steps/s": 282007.368103671,
+      "atoms": 16000,
+      "ns/day": 1.52283978775982,
+      "rank_time_max": 11.347221249991,
+      "rank_time_min": 11.347221249991
+    },
+    {
+      "name": "BM_Mtp/0",
+      "family_index": 2,
+      "per_family_instance_index": 0,
+      "run_name": "BM_Mtp/0",
+      "run_type": "iteration",
+      "repetitions": 1,
+      "repetition_index": 0,
+      "threads": 1,
+      "error_occurred": true,
+      "error_message": "this build has no mlip-2 (MTP) potential"
+    }
+  ]
+}`
+
+func TestParseReportReadsGoogleBenchmarkJSON(t *testing.T) {
+	r, err := ParseReport([]byte(benchReport))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if r.Schema != 1 {
-		t.Fatalf("schema = %d, want 1", r.Schema)
+
+	// The context supplies the x axis and the labels; a missing one costs
+	// those, not the data.
+	if r.Date.IsZero() || r.Date.Format(time.RFC3339) != "2026-11-21T22:41:45+08:00" {
+		t.Fatalf("date = %v", r.Date)
 	}
-	wantDate := time.Date(2026, 9, 1, 0, 12, 44, 0, time.UTC)
-	if !r.Date.Equal(wantDate) {
-		t.Fatalf("date = %v, want %v", r.Date, wantDate)
-	}
-	if len(r.Cases) != 2 {
-		t.Fatalf("got %d cases, want 2", len(r.Cases))
+	if r.Host != "Mac-mini.local" || r.LibraryVersion != "1.0.0" || r.LibraryBuildType != "release" {
+		t.Fatalf("context = %+v", r)
 	}
 
-	c := r.Cases[0]
-	if c.Name != "nvt-1000" {
-		t.Fatalf("case[0].name = %q", c.Name)
+	// The failed entry is reported, never measured.
+	if len(r.Cases) != 1 || r.Cases[0].Name != "BM_EamHash/0" {
+		t.Fatalf("cases = %+v", r.Cases)
 	}
-	// Metrics come back sorted by name, whatever order the file wrote them in.
-	if len(c.Metrics) != 2 || c.Metrics[0].Name != "throughput" || c.Metrics[1].Name != "wall_time" {
-		t.Fatalf("case[0].metrics = %+v", c.Metrics)
-	}
-	if m := c.Metrics[0]; m.Value != 1523.4 || m.Unit != "step/s" || m.Better != BetterHigher {
-		t.Fatalf("throughput = %+v", m)
-	}
-	if m := c.Metrics[1]; m.Value != 12.4 || m.Unit != "s" || m.Better != BetterLower {
-		t.Fatalf("wall_time = %+v", m)
-	}
-	// "better" is case-insensitive; anything else is refused (below).
-	if m := r.Cases[1].Metrics[0]; m.Better != BetterHigher {
-		t.Fatalf("iterations.better = %q, want %q", m.Better, BetterHigher)
-	}
-}
-
-func TestParseReportRejectsMalformedReports(t *testing.T) {
-	const valid = `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[
-		{"name":"case","metrics":{"m":{"value":1,"unit":"s"}}}]}`
-
-	cases := []struct {
-		name string
-		data string
-		want string // substring of the error
-	}{
-		{"missing date", `{"schema":1,"cases":[{"name":"c","metrics":{"m":{"value":1,"unit":"s"}}}]}`, "date is required"},
-		{"unparsable date", `{"schema":1,"date":"2026-09-01","cases":[{"name":"c","metrics":{"m":{"value":1,"unit":"s"}}}]}`, "is not RFC 3339"},
-		{"non-string date", `{"schema":1,"date":1756713600,"cases":[]}`, "date must be an RFC 3339 string"},
-		{"unsupported schema", `{"schema":2,"date":"2026-09-01T08:00:00Z","cases":[]}`, "unsupported schema 2"},
-		{"non-numeric schema", `{"schema":"1"}`, "schema must be the number 1"},
-		{"missing cases", `{"schema":1,"date":"2026-09-01T08:00:00Z"}`, "cases is required"},
-		{"cases not an array", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":{}}`, "cases must be an array"},
-		{"empty cases", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[]}`, "cases must not be empty"},
-		{"case without name", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"metrics":{"m":{"value":1,"unit":"s"}}}]}`, "has no name"},
-		{"blank case name", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":" ","metrics":{"m":{"value":1,"unit":"s"}}}]}`, "name must not be empty"},
-		{"duplicate case", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[
-			{"name":"c","metrics":{"m":{"value":1,"unit":"s"}}},
-			{"name":"c","metrics":{"m":{"value":2,"unit":"s"}}}]}`, "appears twice"},
-		{"missing metrics", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c"}]}`, "metrics is required"},
-		{"empty metrics", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c","metrics":{}}]}`, "metrics must not be empty"},
-		{"bare number metric", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c","metrics":{"m":1.5}}]}`, "must be an object"},
-		{"missing value", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c","metrics":{"m":{"unit":"s"}}}]}`, "has no value"},
-		{"non-numeric value", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c","metrics":{"m":{"value":"fast","unit":"s"}}}]}`, "value must be a number"},
-		{"missing unit", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c","metrics":{"m":{"value":1.5}}}]}`, "has no unit"},
-		{"blank unit", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c","metrics":{"m":{"value":1.5,"unit":" "}}}]}`, "unit must not be empty"},
-		{"bad better", `{"schema":1,"date":"2026-09-01T08:00:00Z","cases":[{"name":"c","metrics":{"m":{"value":1.5,"unit":"s","better":"faster"}}}]}`, "better must be"},
+	if len(r.Failed) != 1 || r.Failed[0].Name != "BM_Mtp/0" ||
+		!strings.Contains(r.Failed[0].Message, "mlip-2") {
+		t.Fatalf("failed = %+v", r.Failed)
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParseReport([]byte(tc.data))
-			if err == nil {
-				t.Fatalf("expected an error")
-			}
-			if errors.Is(err, ErrNotReport) {
-				t.Fatalf("a file with schema 1 is a report, malformed or not; got ErrNotReport")
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %q, want it to contain %q", err, tc.want)
-			}
-		})
+	// The two time columns become metrics in their declared unit, lower is
+	// better; every other numeric extra field is a metric of its own with no
+	// unit to claim.
+	byName := map[string]Metric{}
+	for _, m := range r.Cases[0].Metrics {
+		byName[m.Name] = m
+	}
+	real, ok := byName[MetricRealTime]
+	if !ok || real.Unit != "ms" || real.Better != BetterLower || real.Value != 56.7361062499549 {
+		t.Fatalf("real_time metric = %+v", real)
+	}
+	cpu, ok := byName[MetricCPUTime]
+	if !ok || cpu.Unit != "ms" || cpu.Better != BetterLower {
+		t.Fatalf("cpu_time metric = %+v", cpu)
+	}
+	steps, ok := byName["atom_steps/s"]
+	if !ok || steps.Value != 282007.368103671 || steps.Unit != "1" {
+		t.Fatalf("extra metric = %+v", steps)
+	}
+	if byName["ns/day"].Value != 1.52283978775982 {
+		t.Fatalf("ns/day = %+v", byName["ns/day"])
 	}
 
-	// The valid document still parses: the table above only fails because of
-	// what it changes, not because of the shape.
-	if _, err := ParseReport([]byte(valid)); err != nil {
-		t.Fatalf("valid report: %v", err)
+	// The metadata columns are not measurements: plotting "iterations" or
+	// "threads" as a performance metric would say nothing about the code.
+	for _, name := range []string{"iterations", "threads", "family_index", "repetitions", "label"} {
+		if _, present := byName[name]; present {
+			t.Errorf("%q should be metadata, not a metric", name)
+		}
 	}
-}
-
-func TestParseReportIgnoresFilesThatAreNotReports(t *testing.T) {
-	notReports := []string{
-		"",
-		"benchmark finished in 12.4s\n",
-		`[{"data":[]}]`,
-		`{"data":[{"x":[1],"y":[2]}],"layout":{}}`, // a *.plot.json figure document
-		`{"host":"cpu-node-1","kernel":"6.1"}`,     // a benchmark's own config dump
-		`null`,
+	// Sorted by name, so two files listing them differently render the same.
+	names := make([]string, 0, len(r.Cases[0].Metrics))
+	for _, m := range r.Cases[0].Metrics {
+		names = append(names, m.Name)
 	}
-	for _, data := range notReports {
-		if _, err := ParseReport([]byte(data)); !errors.Is(err, ErrNotReport) {
-			t.Fatalf("ParseReport(%.40q) = %v, want ErrNotReport", data, err)
+	for i := 1; i < len(names); i++ {
+		if names[i-1] > names[i] {
+			t.Fatalf("metrics are not sorted: %v", names)
 		}
 	}
 }
 
-func TestParseReportUnknownFieldsAreIgnored(t *testing.T) {
-	// Forward compatibility: a newer benchmark may write fields this server
-	// does not know, and they must not make the report unreadable.
-	_, err := ParseReport([]byte(`{
-	  "schema": 1,
-	  "date": "2026-09-01T08:00:00Z",
-	  "compiler": "gcc 14",
-	  "cases": [{"name": "c", "host": "x", "metrics": {"m": {"value": 1, "unit": "s", "note": "gpu"}}}]
-	}`))
+func TestParseReportRepeatedEntriesOfOneCase(t *testing.T) {
+	// Google Benchmark writes one entry per repetition; they are one case with
+	// several measurements, not two cases.
+	const repeated = `{"benchmarks": [
+	  {"name": "BM_X/0", "real_time": 10, "cpu_time": 10, "time_unit": "ms"},
+	  {"name": "BM_X/0", "real_time": 12, "cpu_time": 12, "time_unit": "ms"}
+	]}`
+	r, err := ParseReport([]byte(repeated))
 	if err != nil {
-		t.Fatalf("unknown fields: %v", err)
+		t.Fatalf("parse: %v", err)
+	}
+	if len(r.Cases) != 1 || r.Cases[0].Name != "BM_X/0" {
+		t.Fatalf("cases = %+v", r.Cases)
+	}
+	// The name set is the union, and the first measurement of a name wins —
+	// the history folds the repeated entry as its own sample at a higher level,
+	// but the report itself has one metric per name.
+	if len(r.Cases[0].Metrics) != 2 {
+		t.Fatalf("metrics = %+v", r.Cases[0].Metrics)
+	}
+}
+
+func TestParseReportDefaultsAndFallbacks(t *testing.T) {
+	// No time_unit: Google Benchmark's default is seconds.
+	r, err := ParseReport([]byte(`{"benchmarks":[{"name":"BM_A","real_time":1.5}]}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if m := r.Cases[0].Metrics[0]; m.Unit != "s" || m.Name != MetricRealTime {
+		t.Fatalf("default unit = %+v", m)
+	}
+	// No context: the date is zero (the history falls back to the commit's
+	// arrival) and nothing fails.
+	if !r.Date.IsZero() || r.Host != "" {
+		t.Fatalf("report without a context = %+v", r)
+	}
+	// run_name stands in when name is missing.
+	r, err = ParseReport([]byte(`{"benchmarks":[{"run_name":"BM_B","cpu_time":2}]}`))
+	if err != nil || r.Cases[0].Name != "BM_B" {
+		t.Fatalf("run_name fallback: %+v, %v", r, err)
+	}
+}
+
+func TestParseReportRejectsMalformedReports(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"benchmarks not an array", `{"benchmarks": 3}`, "benchmarks must be an array"},
+		{"entry not an object", `{"benchmarks": [3]}`, "is not an object"},
+		{"no name", `{"benchmarks": [{"real_time": 1}]}`, "has no name"},
+		{"empty name", `{"benchmarks": [{"name": "  ", "real_time": 1}]}`, "must not be empty"},
+		{"name too long", `{"benchmarks": [{"name": "` + strings.Repeat("x", 200) + `", "real_time": 1}]}`, "longer than"},
+		{"no numeric measurement", `{"benchmarks": [{"name": "BM_A", "label": "x"}]}`, "no numeric measurement"},
+		{"too many cases", manyBenchmarks(501), "too many benchmarks"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseReport([]byte(tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// manyBenchmarks builds a report with n distinct cases.
+func manyBenchmarks(n int) string {
+	var b strings.Builder
+	b.WriteString(`{"benchmarks":[`)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"name":"BM_`)
+		b.WriteString(strings.Repeat("x", i%7+1))
+		b.WriteString(strconv.Itoa(i))
+		b.WriteString(`","real_time":1}`)
+	}
+	b.WriteString(`]}`)
+	return b.String()
+}
+
+func TestParseReportIgnoresFilesThatAreNotReports(t *testing.T) {
+	for _, body := range []string{
+		"plain log output",
+		`{"schema": 1, "cases": []}`, // the old hand-written format: no longer read
+		`{"data": [], "layout": {}}`,
+		`[1,2,3]`,
+		``,
+	} {
+		if _, err := ParseReport([]byte(body)); !errors.Is(err, ErrNotReport) {
+			t.Errorf("%q: err = %v, want ErrNotReport", body, err)
+		}
 	}
 }

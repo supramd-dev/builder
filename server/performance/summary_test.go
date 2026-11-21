@@ -260,7 +260,9 @@ func TestAnalyzeReplacesThePreviousAnalysis(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
 		t.Fatal(err)
 	}
-	if first.Summary.ID != 1 || first.Summary.Points != 2 || first.Summary.Cases != 1 {
+	// Two reports x one case x three metrics (the fixture's extra column plus
+	// Google Benchmark's two time columns).
+	if first.Summary.ID != 1 || first.Summary.Points != 6 || first.Summary.Cases != 1 {
 		t.Fatalf("first analysis = %+v", first)
 	}
 	if first.Summary.WindowDays != 30 || first.Summary.CreatedBy != "root" {

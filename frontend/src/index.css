@@ -1984,3 +1984,14 @@ code {
 .perf-analyze > .text-muted {
   flex: 1 1 20rem;
 }
+
+/* Benchmarks a performance binary reported as errors: they produced no
+   measurement, but they explain a missing case. */
+.perf-failed {
+  font-size: 0.8125rem;
+}
+
+.perf-failed ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.2rem;
+}

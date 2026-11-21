@@ -661,9 +661,27 @@ function PerformanceFileSection({
       {reports.map((r) => (
         <div key={r.name} style={{ marginBottom: '1rem' }}>
           <p className="text-muted" style={{ marginBottom: '0.25rem' }}>
-            <code>{r.name}</code> · measured {formatTime(r.report.date)}
+            <code>{r.name}</code>
+            {r.report.date ? <> · measured {formatTime(r.report.date)}</> : null}
+            {r.report.host ? <> · on {r.report.host}</> : null}
+            {r.report.libraryVersion ? <> · library {r.report.libraryVersion}</> : null}
           </p>
-          <BenchmarkTable report={r.report} />
+          {r.report.cases.length > 0 && <BenchmarkTable report={r.report} />}
+          {r.report.failed.length > 0 && (
+            <details className="perf-failed" open={r.report.cases.length === 0}>
+              <summary className="text-muted">
+                {r.report.failed.length} benchmark{r.report.failed.length === 1 ? '' : 's'} reported an
+                error and produced no measurement
+              </summary>
+              <ul className="text-muted">
+                {r.report.failed.map((f) => (
+                  <li key={f.name}>
+                    <code>{f.name}</code> — {f.message || 'no message'}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       ))}
       {reports.length === 0 && broken.length === 0 && !loadError && (
@@ -677,7 +695,9 @@ function PerformanceFileSection({
 }
 
 // BenchmarkTable renders one report: one row per case, one column per metric,
-// each value with its unit and the direction that is good.
+// each value with its unit and the direction that is good. Benchmarks the
+// binary reported as errors are listed after the table: they measured nothing,
+// but they are why a case is missing.
 function BenchmarkTable({ report }: { report: Report }) {
   // Every metric of every case, in first-seen order: a report may give
   // different cases different metrics, and the union is what the table shows.

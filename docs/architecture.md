@@ -1005,6 +1005,12 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
 `performance.artifacts` 把文件作为 `series` 工件上传，**runner 不解析它们**。
 所以换一套报告格式不需要动 runner，只需要动下面第 3 步。
 
+报告格式是 **Google Benchmark 的 JSON**（`--benchmark_format=json`）：`benchmarks[]`
+的一项是一个 case，`real_time`/`cpu_time` 变成 `time/real`/`time/cpu`（单位取
+`time_unit`，越低越好），其余数字字段各自成为一个单位 `"1"` 的指标，`error_occurred`
+的项记为失败而不产生数据点，`context.date` 是 x 轴（缺失时用提交入库时间兜底）。
+服务端（历史与分析）与浏览器（运行详情页）实现同一套翻译。
+
 分析（`POST /api/performance/analyze`）走同一条读路径，把它折叠成**一份汇总文件**：
 每个 case 的每个指标、每个环境的**完整点序列**加 `stats`，写进对象存储并落一行
 `performance_summaries`。新分析**替换**上一份（站点只有一份“当前的”），所以列表

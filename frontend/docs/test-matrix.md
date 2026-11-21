@@ -683,44 +683,60 @@ plot figure) is ignored.
 
 #### The report format
 
+A report is the **Google Benchmark JSON** file, the one
+`--benchmark_format=json` writes:
+
+```sh
+performance:
+  command: "./bench --benchmark_format=json --benchmark_out=perf.json"
+  artifacts: ["perf.json", "bench.log"]
+```
+
 ```json
 {
-  "schema": 1,
-  "date": "2026-09-01T08:12:44+08:00",
-  "cases": [
+  "context": {
+    "date": "2026-11-21T22:41:45+08:00",
+    "host_name": "Mac-mini.local",
+    "library_version": "1.0.0",
+    "library_build_type": "release",
+    "num_cpus": 10
+  },
+  "benchmarks": [
     {
-      "name": "nvt-1000",
-      "metrics": {
-        "throughput": { "value": 1523.4, "unit": "step/s" },
-        "wall_time":  { "value": 12.4,  "unit": "s", "better": "lower" }
-      }
+      "name": "BM_EamHash/0",
+      "run_name": "BM_EamHash/0",
+      "label": "force",
+      "iterations": 200,
+      "real_time": 56.736,
+      "cpu_time": 56.721,
+      "time_unit": "ms",
+      "atom_steps/s": 282007.37,
+      "atoms": 16000,
+      "ns/day": 1.5228
     }
   ]
 }
 ```
 
-| Field | Required | Meaning |
-|---|---|---|
-| `schema` | yes | Format version, currently `1`. It is also what marks the file as a report: JSON without it is not read at all. |
-| `date` | yes | When the measurement was taken, RFC 3339 with an offset. It is the chart's x axis — it comes from the benchmark, so reruns of the same commit stay distinguishable. |
-| `cases[].name` | yes | The case's stable name; unique within the file. |
-| `metrics` | yes | Non-empty object: metric name → measurement. The name is the metric's identity across commits, so keep it stable. |
-| `metrics.*.value` | yes | A finite number. |
-| `metrics.*.unit` | yes | The unit the value is in — the chart's y axis label. A plain count is `"1"` (SI), a ratio `"ratio"`, a percentage `"%"`. |
-| `metrics.*.better` | no | `"higher"` (the default) or `"lower"`. It labels the axis only; values are never inverted. |
-| unknown fields | — | Ignored, so a newer benchmark can add its own without breaking older pages. |
+How it is read — one translation, applied identically by the server (for the
+history and the analysis) and by the browser (for the run page):
 
-Every metric must be an object: a bare number would carry no unit, and a
-chart cannot label an axis whose unit nobody wrote down. Limits: at most
-200 cases, 50 metrics per case, and 128/64/32 characters for a case name,
-metric name and unit.
+| In the file | Becomes |
+|---|---|
+| `context.date` | the chart's **x axis** — when the benchmark measured, RFC 3339. Without a usable date the commit's arrival time stands in. |
+| `context.host_name`, `library_version`, `library_build_type` | labels shown next to the run's table only. |
+| one `benchmarks[]` entry | one **case**, named by its `name` (falling back to `run_name`). |
+| `real_time` / `cpu_time` | metrics **`time/real`** and **`time/cpu`**, in the file's `time_unit`, **lower is better**. |
+| any other numeric field (`atom_steps/s`, `atoms`, `ns/day`, …) | a metric of the same name, unit `"1"`, higher is better — the file gives no unit, and inventing one would be worse than leaving it out. |
+| `name`, `run_name`, `family_index`, `per_family_instance_index`, `run_type`, `repetitions`, `repetition_index`, `threads`, `iterations`, `label`, `time_unit`, `error_*`, `big_o`, `complexity`, `aggregate_*` | **metadata**, not measurements: plotting "iterations" would say nothing about the code. |
+| an entry with `error_occurred: true` | a **failure** with its `error_message`; it produces no point, and the run page lists it. |
+| two entries of one name (one per repetition) | one case; the first measurement of a metric wins in the report, and the history folds the repeated entry as its own sample. |
 
-A file is read as a report when it is a JSON object carrying a `schema`
-key. If it claims to be a report and is malformed — no `date`, a metric
-without a unit, a duplicate case name — the page lists it under
-"artifacts could not be read as a report" with the reason, rather than
-hiding it. JSON without a `schema` key is not a report and is ignored
-silently.
+A file is read as a report when it is a JSON object carrying a `benchmarks`
+array. If it claims to be a report and is malformed — an entry that is not an
+object, a case with no name, an entry with no numeric field — the page lists it
+under "could not be read as a report" with the reason. JSON without a
+`benchmarks` array is not a report and is ignored silently.
 
 The file name is free — list it under `artifacts:` like any other:
 

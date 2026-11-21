@@ -12,6 +12,8 @@ import {
   formatValue,
   metricOf,
   metricOptions,
+  METRIC_CPU_TIME,
+  METRIC_REAL_TIME,
   parsePerformanceReport,
   parsePerformanceSummary,
   shortSHA,
@@ -174,64 +176,87 @@ test('shortSHA keeps the seven-character spelling', () => {
 
 // --- reading a benchmark report (the run detail page) ---
 
-test('a valid report reads into its cases and metrics', () => {
+test('a Google Benchmark report reads into its cases and metrics', () => {
   const { report, error } = parsePerformanceReport(`{
-    "schema": 1,
-    "date": "2026-09-01T08:12:44+08:00",
-    "cases": [
-      {"name": "nvt-1000",
-       "metrics": {"throughput": {"value": 1523.4, "unit": "step/s"},
-                   "wall_time":  {"value": 12.4, "unit": "s", "better": "lower"}}}
+    "context": {"date": "2026-11-21T22:41:45+08:00", "host_name": "Mac-mini.local",
+                "library_version": "1.0.0", "library_build_type": "release"},
+    "benchmarks": [
+      {"name": "BM_EamHash/0", "family_index": 0, "repetitions": 1, "threads": 1,
+       "iterations": 200, "label": "force",
+       "real_time": 56.7361062499549, "cpu_time": 56.721363335, "time_unit": "ms",
+       "atom_steps/s": 282007.368103671, "atoms": 16000}
     ]
   }`)
   assert.equal(error, '')
   assert.ok(report)
-  assert.equal(report.date, '2026-09-01T08:12:44+08:00')
+  assert.equal(report.date, '2026-11-21T22:41:45+08:00')
+  assert.equal(report.host, 'Mac-mini.local')
+  assert.equal(report.libraryVersion, '1.0.0')
   assert.equal(report.cases.length, 1)
-  assert.equal(report.cases[0].name, 'nvt-1000')
-  // Metrics are sorted by name, so two files listing them differently render
-  // the same table.
-  assert.deepEqual(
-    report.cases[0].metrics.map((m) => m.name),
-    ['throughput', 'wall_time'],
-  )
-  assert.deepEqual(report.cases[0].metrics[1], { name: 'wall_time', value: 12.4, unit: 's', better: 'lower' })
-  // An omitted `better` means higher.
-  assert.equal(report.cases[0].metrics[0].better, 'higher')
+  assert.equal(report.cases[0].name, 'BM_EamHash/0')
+
+  const byName = new Map(report.cases[0].metrics.map((m) => [m.name, m]))
+  // Google Benchmark's time columns become metrics in their declared unit,
+  // lower is better.
+  assert.deepEqual(byName.get(METRIC_REAL_TIME), {
+    name: METRIC_REAL_TIME,
+    value: 56.7361062499549,
+    unit: 'ms',
+    better: 'lower',
+  })
+  assert.equal(byName.get(METRIC_CPU_TIME)?.better, 'lower')
+  // Extra numeric columns are metrics of their own, with no unit to claim.
+  assert.equal(byName.get('atom_steps/s')?.unit, '1')
+  assert.equal(byName.get('atoms')?.value, 16000)
+  // Metadata columns are not measurements.
+  for (const name of ['iterations', 'threads', 'label', 'repetitions', 'family_index']) {
+    assert.equal(byName.has(name), false, `${name} should be metadata`)
+  }
+})
+
+test('an entry with error_occurred is a failure, not a measurement', () => {
+  const { report } = parsePerformanceReport(`{"benchmarks": [
+    {"name": "BM_Ok", "real_time": 1, "time_unit": "ms"},
+    {"name": "BM_Mtp/0", "error_occurred": true,
+     "error_message": "this build has no mlip-2 (MTP) potential"}
+  ]}`)
+  assert.ok(report)
+  assert.equal(report.cases.length, 1)
+  assert.equal(report.cases[0].name, 'BM_Ok')
+  assert.equal(report.failed.length, 1)
+  assert.equal(report.failed[0].name, 'BM_Mtp/0')
+  assert.match(report.failed[0].message, /mlip-2/)
 })
 
 test('a file that is not a report is skipped without an error', () => {
-  for (const text of ['plain log output', '[]', '{"hello": "world"}', '42']) {
+  for (const text of ['plain log output', '[]', '{"data": [], "layout": {}}', '{"schema": 1}', '42']) {
     const { report, error } = parsePerformanceReport(text)
     assert.equal(report, null, text)
     assert.equal(error, '', `a non-report must not be reported as broken: ${text}`)
   }
 })
 
-test('a report that claims to be one and is malformed says why', () => {
+test('a report that is malformed says why', () => {
   const cases: [string, string][] = [
-    ['{"schema":2}', 'unsupported schema 2'],
-    ['{"schema":1}', 'date is required'],
-    ['{"schema":1,"date":"2026-09-01T00:00:00Z"}', 'cases must be an array'],
-    ['{"schema":1,"date":"2026-09-01T00:00:00Z","cases":[]}', 'must not be empty'],
-    [
-      '{"schema":1,"date":"2026-09-01T00:00:00Z","cases":[{"name":"a","metrics":{"m":{"value":1}}}]}',
-      'has no unit',
-    ],
-    [
-      '{"schema":1,"date":"2026-09-01T00:00:00Z","cases":[{"name":"a","metrics":{"m":{"value":"x","unit":"s"}}}]}',
-      'needs a finite value',
-    ],
-    [
-      '{"schema":1,"date":"2026-09-01T00:00:00Z","cases":[{"name":"a","metrics":{"m":{"value":1,"unit":"s"}}},{"name":"a","metrics":{"m":{"value":2,"unit":"s"}}}]}',
-      'appears twice',
-    ],
+    ['{"benchmarks": [3]}', 'is not an object'],
+    ['{"benchmarks": [{"real_time": 1}]}', 'has no name'],
+    ['{"benchmarks": [{"name": "BM_A", "label": "x"}]}', 'no numeric measurement'],
   ]
   for (const [text, want] of cases) {
     const { report, error } = parsePerformanceReport(text)
     assert.equal(report, null, text)
     assert.ok(error.includes(want), `${text}: ${error} should mention ${want}`)
   }
+})
+
+test('repeated entries of one case fold into one case', () => {
+  const { report } = parsePerformanceReport(`{"benchmarks": [
+    {"name": "BM_X/0", "real_time": 10, "time_unit": "ms"},
+    {"name": "BM_X/0", "real_time": 12, "time_unit": "ms"}
+  ]}`)
+  assert.ok(report)
+  assert.equal(report.cases.length, 1)
+  assert.equal(report.cases[0].metrics.length, 1)
 })
 
 // --- reading a generated analysis file (uploaded back into the charts) ---
