@@ -950,41 +950,11 @@ MD-BUILDER-SUMMARY: all 8 tests passed, max rel err 3.2e-7
 
 ## 在本机运行矩阵
 
-`md-builder run` 在**当前这台机器上**运行一个矩阵条目 —— 不需要服务端、
-不需要数据库、不需要 SSH、也不做 clone。它是**完全离线**的:不访问任何
-网络、不上报任何结果、除了工件目录之外不留痕迹,因此在没有网络的环境里
-也能用,而其结论就是你看到的输出和写下的文件。在已经放着代码和 yaml 的
-目录里直接启动(即把 clone 视为已完成):
+矩阵可以脱离服务端运行:`md-builder run`,在已经放着代码和 yaml 的
+checkout 里启动,就在那台机器上把一个条目的阶段跑完,完全离线。它与其他
+子命令一起写在[命令行 → `run`](#/docs/cli)里 —— 参数、阶段看到的环境、
+工件落在哪里,以及它记录什么、不记录什么。
 
-```sh
-md-builder run                        # 询问跑哪个条目,然后运行
-md-builder run -entry cpu,mpi         # 直接指定条目(按 tags)
-md-builder run -list                  # 只列出条目就退出
-md-builder run -stage unit,regression # 只跑这些阶段
-md-builder run -artifacts /tmp/out    # 工件输出目录
-md-builder run -keep-going            # 某个阶段失败后仍运行互不依赖的阶段
-```
-
-| 参数 | 含义 |
-|------|------|
-| `-yaml PATH` | 要读取的文件(默认代码目录下的 `md-builder.yaml`) |
-| `-dir PATH` | 代码目录(默认当前工作目录) |
-| `-entry TAGS` | 条目的 tags(逗号分隔);不写则交互询问 |
-| `-artifacts DIR` | 工件目录,默认代码目录下的 `.md-builder-run/artifacts` |
-| `-stage LIST` | `build`、`unit`、`performance`、`regression`(可写 `perf`) |
-| `-commit SHA` | `MD_COMMIT` 的值(默认取 `git rev-parse HEAD`,非仓库则为空) |
-| `-timeout SECS` | 覆盖所有阶段的超时 |
-| `-keep-going` | 失败阶段的下游不再自动跳过 |
-
-阶段用的是 runner 自己的脚本生成器,因此命令看到的环境与在环境机上一致:
-内置的 `MD_*` 变量(`MD_CODE_DIR` 是代码目录,`MD_TASK_DIR` 是工件目录)、
-条目的 `env` 与 `variables`、上面的工作目录语义,以及每条命令一层的
-`timeout` 包装。任务图的规则也照搬:失败阶段的下游被跳过(并让整个运行
-以非零退出),有条目定义了 build 时测试阶段等待它;唯一的差别是回归用例
-按预设顺序串行执行,而不是像派发的图那样并行 —— 本机跑一次,交错输出
-没有意义。
-
-每个阶段在自己的子目录里(`build/`、`unit/`、`performance/`、
-`regression_case-<名字>/`)写 `output.log` 和 yaml 里 `artifacts` 列出的
-文件(从该阶段的工作目录复制出来)。找不到工件文件只是在日志里记一句,
-不算失败 —— 与 runner 的规则一致。
+这里只重复一点:本机运行**什么都不记录**。它写下的性能报告留在自己的工件
+目录里,不会进入 Performance 页面的历史,矩阵也不变。要把结果放到仪表板
+上,就让服务端去跑同一个条目。

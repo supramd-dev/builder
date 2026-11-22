@@ -93,6 +93,12 @@ takes: where to listen, which database to open and how many workers to run
 all come from that file. `-h` lists the flags of the binary and of each
 subcommand.
 
+The binary also runs one matrix entry **without** a server: `md-builder run`,
+started in a checkout that already holds the code and the `md-builder.yaml`,
+executes the entry's stages right there and is fully offline — no server, no
+database, no SSH. It is the quickest way to reproduce a stage's failure on
+your own machine; see [Command line → `run`](#/docs/cli).
+
 ```yaml
 server:
   addr: 127.0.0.1   # host or host:port; empty = every interface

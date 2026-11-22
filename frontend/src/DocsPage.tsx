@@ -23,6 +23,8 @@ import webhooks from '../docs/webhooks.md?raw'
 import webhooksZh from '../docs/webhooks.zh.md?raw'
 import api from '../docs/api.md?raw'
 import apiZh from '../docs/api.zh.md?raw'
+import cli from '../docs/cli.md?raw'
+import cliZh from '../docs/cli.zh.md?raw'
 
 // UI strings for the docs chrome (TOC, pager, language switch).
 const STRINGS = {
@@ -37,6 +39,7 @@ const STRINGS = {
       'test-matrix': 'Test matrix (YAML)',
       'runner-strategy': 'Runner and tasks',
       webhooks: 'GitLab webhooks',
+      cli: 'Command line',
       dashboard: 'Dashboard & API',
     } as Record<string, string>,
   },
@@ -51,6 +54,7 @@ const STRINGS = {
       'test-matrix': '测试矩阵(YAML)',
       'runner-strategy': 'Runner 与任务',
       webhooks: 'GitLab webhooks',
+      cli: '命令行',
       dashboard: '仪表板与 API',
     } as Record<string, string>,
   },
@@ -68,6 +72,7 @@ const DOCS: { id: string; source: Record<Lang, string> }[] = [
   { id: 'test-matrix', source: { en: testMatrix, zh: testMatrixZh } },
   { id: 'runner-strategy', source: { en: runnerStrategy, zh: runnerStrategyZh } },
   { id: 'webhooks', source: { en: webhooks, zh: webhooksZh } },
+  { id: 'cli', source: { en: cli, zh: cliZh } },
   { id: 'dashboard', source: { en: api, zh: apiZh } },
 ]
 

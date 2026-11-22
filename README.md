@@ -213,8 +213,6 @@ export MD_BUILDER_DSN='postgres://user:pass@localhost:5432/mdbuilder?sslmode=dis
 on — no server, no database, no SSH, no clone. It is **offline**: it makes no
 network request and records nothing, so it works on a laptop with no route to
 the server, and its result is whatever it leaves in the artifact directory.
-Start it from a directory that already holds the code and the yaml (the clone
-is taken as done):
 
 ```sh
 cd /path/to/checked-out/code
@@ -224,17 +222,16 @@ md-builder run -list                 # show the entries and exit
 md-builder run -stage unit,regression -artifacts /tmp/out
 ```
 
-The stages run with the runner's own script generator, so the commands see
-exactly what they would see on a registered environment: the same `MD_*`
-variables (`MD_CODE_DIR` is the directory, `MD_TASK_DIR` the artifact
-directory), the entry's `env` and `variables`, the same workdir semantics and
-the same per-command `timeout` wrapper. A stage behind a failing one is
-skipped; `-keep-going` runs the independent ones anyway.
+Stages run with the runner's own script generator, so a command sees what it
+would see on a registered environment (the same `MD_*` variables, the entry's
+`env`/`variables`, the same workdir semantics and per-command `timeout`), and
+the artifacts land in `.md-builder-run/artifacts/<stage>/` unless `-artifacts`
+moves them.
 
-Artifacts land in `.md-builder-run/artifacts/<stage>/` by default (`-artifacts`
-moves them, `-stage` limits which stages run). Each stage gets its own
-directory — its command output in `output.log`, plus every file the yaml lists
-under `artifacts` — so re-running a stage overwrites its own output only.
+Every subcommand — `run`, `adduser`, `seed` and the default `serve`, with all
+their flags and exit codes — is documented in
+[frontend/docs/cli.md](frontend/docs/cli.md) (中文: `cli.zh.md`), which is also
+a page in the server's built-in documentation.
 
 ## Demo data
 
