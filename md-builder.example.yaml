@@ -171,6 +171,67 @@ presets:
 # tests of the same commit run as soon as the build is done.
 
 # ---------------------------------------------------------------------------
+# only (optional, per stage) — "run this stage for these events/branches"
+# ---------------------------------------------------------------------------
+# build, unit, performance and the regression stage as a whole may set an
+# `only:` block naming the events and branches they run for:
+#
+#   only:
+#     push:
+#       branches: [master, develop]   # glob patterns; * stops at "/", ** crosses
+#       tags: ["v*"]                  # pushes OF a tag (push events only)
+#     merge_request:
+#       branches: [master]            # the MR's TARGET branch
+#
+# Read it as: "this stage runs for a push to master or develop, a push of
+# a v* tag, or a merge request that targets master". The shape follows
+# GitHub Actions' filters — per event, so push and merge_request name
+# their own branch lists.
+#
+#   * no `only:` — the stage runs for every dispatch (what every yaml
+#     written before this field existed means);
+#   * naming one event runs the stage only for that event: a
+#     `merge_request:` block alone never runs it on a push;
+#   * `push:` looks at `branches` for a branch push and at `tags` for a
+#     tag push — a tag push never matches a branch pattern, and the other
+#     way round;
+#   * `merge_request:` matches the TARGET branch (where the code would
+#     land), which is what "run the long suite where it will be merged"
+#     means; `tags:` under merge_request is a parse error;
+#   * patterns: a literal name, `*` (anything except "/"), `**`
+#     (anything, including "/"), `?` (one character). The whole name has
+#     to match: `release` does not match `release/1.2`, `release/**`
+#     does;
+#   * an event block with no branches/tags is a parse error — it matches
+#     nothing, which is never what was meant.
+#
+# A stage the filter keeps out stays in the task graph with the status
+# "ignored" (⇢): it never runs, it is not a failure, and the matrix cell
+# and task page carry the reason ("filtered: only push to master,
+# develop; this is a push to feature/x"). A stage BEHIND an ignored one
+# is "skipped" instead — it would have run, the stage it needs did not.
+# The webhook response counts them as `stagesFiltered`.
+#
+# A filter on `build` therefore takes the stages behind it along (they
+# read skipped, the build reads ignored): otherwise they would run
+# against a tree nobody built.
+#
+# Manual dispatches: the "Test yaml matrix" button on the Run page has a
+# "Respect the yaml's stage filters" checkbox, ON by default — the ref is
+# then judged as a push to its branch. Uncheck it to run everything
+# regardless (a commit id has no branch, so nothing is filtered then
+# either). The hand-typed command form (/api/jobs/manual) never filters.
+#
+# The point of the feature is the long regression suite: run it where the
+# code is about to land, and keep the quick stages on every branch.
+#
+#   regression:
+#     use: [heat, poisson]
+#     only:
+#       push:
+#         branches: [master, develop]
+
+# ---------------------------------------------------------------------------
 # matrix (required)
 # ---------------------------------------------------------------------------
 # One entry per environment slot: tags select the environment (superset
@@ -237,6 +298,14 @@ matrix:
       #              except …")
       # Names must exist in presets above, otherwise dispatch fails.
       use: [heat, poisson]
+      # The regression suite is the slow one: run it on the branches code
+      # actually lands on, and let build/unit keep every push (see the
+      # "only" section above for the whole syntax).
+      # only:
+      #   push:
+      #     branches: [master, develop]
+      #   merge_request:
+      #     branches: [master]
 
   # --- entry 2: MPI cluster build ----------------------------------------
   - tags: [cpu, mpi]

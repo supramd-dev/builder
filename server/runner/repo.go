@@ -305,6 +305,52 @@ func ResolveRef(ctx context.Context, repoURL, ref string, creds *GitCredentials)
 	return "", fmt.Errorf("git ls-remote: repository advertises no HEAD")
 }
 
+// ListRefNames lists the refs the remote advertises, by their full names
+// ("refs/heads/main", "refs/tags/v1.2"). Used to tell a branch from a tag when
+// a manual dispatch has only a name and the stage filters need to know which
+// one it is.
+func ListRefNames(ctx context.Context, repoURL string, creds *GitCredentials) ([]string, error) {
+	if strings.TrimSpace(repoURL) == "" {
+		return nil, fmt.Errorf("repository URL is empty")
+	}
+	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{
+		Name: "origin", URLs: []string{HTTPURL(repoURL)},
+	})
+	refs, err := remote.ListContext(ctx, &git.ListOptions{Auth: gitAuth(creds)})
+	if err != nil {
+		return nil, redactErr(fmt.Errorf("git ls-remote %s: %w", repoURL, err), creds.Token())
+	}
+	names := make([]string, 0, len(refs))
+	for _, r := range refs {
+		names = append(names, r.Name().String())
+	}
+	return names, nil
+}
+
+// DefaultBranch resolves the remote's default branch name — the target of its
+// HEAD symbolic ref ("refs/heads/main" → "main"). "" when the remote advertises
+// no HEAD target, which is legitimate (an empty repository, a server that does
+// not publish one).
+func DefaultBranch(ctx context.Context, repoURL string, creds *GitCredentials) (string, error) {
+	if strings.TrimSpace(repoURL) == "" {
+		return "", fmt.Errorf("repository URL is empty")
+	}
+	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{
+		Name: "origin", URLs: []string{HTTPURL(repoURL)},
+	})
+	refs, err := remote.ListContext(ctx, &git.ListOptions{Auth: gitAuth(creds)})
+	if err != nil {
+		return "", redactErr(fmt.Errorf("git ls-remote %s: %w", repoURL, err), creds.Token())
+	}
+	for _, r := range refs {
+		if r.Name() != plumbing.HEAD {
+			continue
+		}
+		return strings.TrimPrefix(r.Target().String(), "refs/heads/"), nil
+	}
+	return "", nil
+}
+
 // isFullSHA reports whether s is a 40-character hex commit id.
 func isFullSHA(s string) bool {
 	if len(s) != 40 {

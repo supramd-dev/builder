@@ -225,6 +225,12 @@ func (s *Server) recordPush(w http.ResponseWriter, payload gitlabEventPayload, e
 			resp["jobsCreated"] = d.TasksCreated
 			resp["entriesSkipped"] = d.EntriesSkipped
 			resp["graphsCancelled"] = d.Cancelled
+			if d.StagesFiltered > 0 {
+				// The yaml's stage filters kept some stages out of this
+				// dispatch (only: push/merge_request + branches); say so, because
+				// an empty matrix cell is otherwise unexplained.
+				resp["stagesFiltered"] = d.StagesFiltered
+			}
 			if d.Err != nil {
 				// The commit is recorded; the dispatch failure is surfaced but
 				// is not a webhook-level error (GitLab would retry pointlessly).
@@ -301,13 +307,14 @@ func (s *Server) recordMergeRequest(w http.ResponseWriter, payload gitlabEventPa
 	}
 
 	commit := &store.Commit{
-		Repo:     payload.Project.PathWithNamespace,
-		SHA:      sha,
-		Ref:      ref,
-		Author:   payload.UserName,
-		Message:  message,
-		Event:    store.CommitEventMergeRequest,
-		PushedAt: time.Now(),
+		Repo:         payload.Project.PathWithNamespace,
+		SHA:          sha,
+		Ref:          ref,
+		TargetBranch: oa.TargetBranch,
+		Author:       payload.UserName,
+		Message:      message,
+		Event:        store.CommitEventMergeRequest,
+		PushedAt:     time.Now(),
 	}
 	created, err := s.Store.RecordCommit(commit, s.overlapPolicy())
 	if err != nil {
@@ -339,6 +346,12 @@ func (s *Server) recordMergeRequest(w http.ResponseWriter, payload gitlabEventPa
 				resp["jobsCreated"] = d.TasksCreated
 				resp["entriesSkipped"] = d.EntriesSkipped
 				resp["graphsCancelled"] = d.Cancelled
+				if d.StagesFiltered > 0 {
+					// The yaml's stage filters kept some stages out of this
+					// dispatch (only: push/merge_request + branches); say so,
+					// because an empty matrix cell is otherwise unexplained.
+					resp["stagesFiltered"] = d.StagesFiltered
+				}
 				if d.Err != nil {
 					resp["dispatchError"] = d.Err.Error()
 					log.Printf("gitlab webhook: dispatch for commit %d failed: %v", commit.ID, d.Err)

@@ -21,6 +21,7 @@ const STATUSES = [
   'timeout',
   'skipped',
   'cancelled',
+  'ignored',
   'running',
   'pending',
 ]
@@ -70,6 +71,19 @@ test('cancelled is neither a pass nor a failure', () => {
   assert.notEqual(cancelled.mark, statusView('failed').mark)
 })
 
+test('ignored is neither a pass nor a failure', () => {
+  const ignored = statusView('ignored')
+  assert.equal(ignored.cls, 'dash-st-ignored')
+  assert.equal(ignored.text, '⇢ ignored')
+  assert.equal(ignored.live, false)
+  assert.notEqual(ignored.textCls, statusView('passed').textCls)
+  assert.notEqual(ignored.textCls, statusView('failed').textCls)
+  assert.notEqual(ignored.mark, statusView('failed').mark)
+  // Not the same reading as cancelled either: a policy dropped that work, a
+  // filter means it was never meant to run here.
+  assert.notEqual(ignored.cls, statusView('cancelled').cls)
+})
+
 test('only running is live', () => {
   const live = STATUSES.filter((s) => statusView(s).live)
   assert.deepEqual(live, ['running'])
@@ -88,6 +102,7 @@ test('an unknown status reads as a failure, and shows a neutral glyph', () => {
 test('statusGlyph falls back to the dot for a status with no mark', () => {
   assert.equal(statusGlyph('passed'), '✓')
   assert.equal(statusGlyph('cancelled'), '⊘')
+  assert.equal(statusGlyph('ignored'), '⇢')
   assert.equal(statusGlyph('pending'), '·')
   assert.equal(statusGlyph('running'), '·')
 })

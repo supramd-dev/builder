@@ -47,7 +47,7 @@ md-builder 是一个面向科学计算软件（分子动力学之类）的测试
 一个二进制、两条路：
 
 - `md-builder`（无子命令）—— 起 HTTP 服务，同时内部起 runner 工作池；
-- `md-builder adduser | seed | …` —— CLI 子命令，用完即退。
+- `md-builder adduser | seed | run | …` —— CLI 子命令，用完即退。
 
 两条路共用同一套配置加载和同一个 store（见 §3.1）。HTTP 服务和 runner 池在
 同一进程里，但**调度状态不放在内存里**：谁可以跑、跑到哪一步，都以数据库里的
@@ -67,6 +67,7 @@ md-builder/
 │   ├── main.go           入口：子命令分发、配置加载、启动 HTTP 与 runner
 │   ├── adduser.go        CLI: 建账号（唯一的建管理员途径）
 │   ├── seed.go           CLI: 灌演示数据
+│   ├── run.go            CLI: 在本机跑一个矩阵条目（`run` 子命令，不起服务）
 │   ├── terminal.go       从 TTY 读密码（不回显）
 │   ├── config/           服务端配置（文件 + MD_BUILDER_* 环境变量）
 │   ├── store/            GORM 模型与查询：账号、会话、环境、站点配置、
@@ -128,7 +129,7 @@ mount，Linux 下需要 `chown 10001:10001`，否则 SQLite 文件建不出来�
 
 ### 3.1 启动顺序与配置
 
-入口 `server/main.go`：`os.Args[1]` 是子命令，`adduser` / `seed` 各有自己的
+入口 `server/main.go`：`os.Args[1]` 是子命令，`adduser` / `seed` / `run` 各有自己的
 实现，**其余一律当作"起服务"**。服务路径的启动顺序是有讲究的
 （`server/main.go:161`）：
 
@@ -351,6 +352,7 @@ GORM 会跳过带默认值的零值字段。
 | `repo` | string | 复合索引 `idx_commits_repo_sha`，非空；项目路径 |
 | `sha` | string | 同上 |
 | `ref` | string | 非空，默认空串；分支名 |
+| `target_branch` | string | 非空，默认空串；merge request 的目标分支（`object_attributes.target_branch`），其他事件为空。阶段过滤按它判断 MR |
 | `author` | string | 非空，默认空串 |
 | `message` | string | 非空，默认空串；头部提交标题 |
 | `event` | string | 非空，默认空串；`push` / `tag_push` / `merge_request` / `manual` / `manual_yaml` |
@@ -359,7 +361,7 @@ GORM 会跳过带默认值的零值字段。
 | `created_at` | time.Time | |
 
 `(repo, sha)` **不是唯一**。webhook 路径在应用层去重（`GetOrCreateCommit`
-`commit.go:101`，命中就原地改写 `event`/`ref`/`message`）；fork 类策略则每次
+`commit.go:101`，命中就原地改写 `event`/`ref`/`target_branch`/`message`）；fork 类策略则每次
 插入新行（`RecordCommit` `commit.go:73`）。`PriorCommits`（`commit.go:87`）
 用来找同一 `(repo, sha)` 的更早几行，供 fork_cancel 用。
 
@@ -674,7 +676,7 @@ site_configs                    独立单行
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/tasks/{id}` | 登录 | 节点详情（含 `window`、依赖、每次尝试） |
+| GET | `/api/tasks/{id}` | 登录 | 节点详情（含 `window`、依赖、每次尝试）；root 另带 `filteredStages`（被 yaml `only:` 过滤掉的阶段及原因） |
 | GET | `/api/tasks/{id}/runs` | 登录 | 该节点的历次尝试 |
 | GET | `/api/tasks/{id}/log` | 登录 | 按字节游标翻页读日志（`after` / `tail`），响应给 `lastSeq` 作为下一次的游标 |
 | GET | `/api/tasks/{id}/log/download` | 登录 | 整份尝试日志，带确定的 `Content-Length` |
@@ -842,7 +844,9 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
                                         │
                         解析（严格，schema v3）
                                         │
-              按 tag 给每个矩阵条目挑一台环境 ──▶ 每对 (提交, 环境) 建图
+              按 tag 给每个矩阵条目挑一台环境 ──▶ 阶段过滤（only:）裁掉不跑的阶段
+                                        │
+                                    每对 (提交, 环境) 建图
                                         │
                           任务图落库（幂等，可重派）
                                         │
@@ -865,6 +869,16 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
   解析是严格的：schema 版本 3，未知键报错，窗口等字段在解析期校验。
 - **选环境**（`runner/config.go:748`）：在启用的环境里挑**标签集最小且能覆盖**
   该条目标签的那台，同名按名字排序定胜负；没有匹配的环境，这个条目就没有图。
+- **阶段过滤**（`runner/filter.go`）：条目的每个阶段都可以带 `only:`（按事件
+  分组的 `branches` / `tags` 通配模式，写法学 GitHub Actions）。派发时先算出
+  事件上下文（push 的分支、tag 推送的 tag、merge request 的**目标分支**；
+  没有上下文就不过滤）。不匹配的阶段**仍在图里，状态为 `ignored`**：不调度、
+  不开尝试、没有运行，但矩阵单元格和任务页都显示它并给出原因（"filtered: only
+  push to master; this is a push to feature/x"）。它后面的阶段是 `skipped`
+  ——它们本来要跑，只是依赖的那步没跑——并带上同样的原因，这条级联由
+  `skipBehindIgnoredTx` 在落库的同一个事务里完成（复用失败级联的 `blockedTx`
+  + `skipTasksTx`）。被滤掉的阶段同时记在根快照的 `RootConfig.Filtered` 里，
+  任务页据此做一个汇总说明。
 - **建图**（`runner/graph.go:78`）：`clone` 恒为 0 号节点；`build` 可选（命令为
   空则不建）；`unit` 与 `performance` 是**兄弟节点**，都依赖 build（没有 build
   时依赖 clone）；`regression` 是虚拟容器，其下每个用例一个节点。依赖用
@@ -887,6 +901,20 @@ GitLab ──POST /api/webhooks/gitlab──▶ 校验 X-Gitlab-Token
   分支名当作不可变的提交标识。
 
 手动派发**不豁免任何规则**：时间段照样生效，依赖关系照样生效。
+
+**第三条路：本机跑**（`md-builder run`，`server/run.go`）。它是**离线**的：不发起
+任何 HTTP 请求、不打开数据库、不读服务端配置、不碰对象存储，也不上报任何结果——
+启动目录里已经有代码和 `md-builder.yaml`，跑完把输出留在工件目录里就退出。它启
+动的进程只有阶段自己的 bash 和取 `MD_COMMIT` 的 `git rev-parse`（且仅当目录是仓库
+时）；`TestLocalRunIsOffline` 把这条性质钉成断言。它复用
+的是"不能漂移"的那部分：`runner.ParseConfig` 解析（同样的严格解码、默认值合并、
+校验），`runner.BuildTaskGraph` 决定的阶段顺序与依赖边，以及每个阶段都由
+`runner.BuildStageScript` 生成脚本（同样的导言、`MD_*`、workdir 语义、每条命令一层
+`timeout`）。换掉的只有传输：`os/exec` 跑 bash，而不是 SSH 到环境机；工件落到本地
+目录（每个阶段一个子目录，含 `output.log` 与 `artifacts` 列出的文件），而不是对象
+存储。失败级联、`build` 作为测试阶段的门、以及 `stage` 过滤都与图一致；唯一的差别
+是回归用例串行而非并行。没有 `timeout` 命令的机器（macOS 默认）会被加一层 shell
+函数垫片并警告一次，而不是让阶段静默失去超时。
 
 ### 7.3 一个节点的一生
 
@@ -1066,5 +1094,6 @@ cd frontend && npx tsc -b --force && npm test && npm run build && npm run lint
 | 运行 | `TestRun` | 一次尝试的执行记录，日志挂在它身上 |
 | 工件 | `TestArtifact` | 运行产出的文件：`results` / `log` / `series` / `file` |
 | 调度时间段 | `Task.Window` | 只允许在此区间内开始执行；空 = 任意时间 |
+| 阶段过滤 | `runner.StageFilter` | yaml 的 `only:`：该阶段对哪些事件、哪些分支运行；不匹配则节点留在图里、状态 `ignored`，下游 `skipped` |
 | 退休 | `Task.Retired` | 当前 yaml 已不定义该节点，只留历史 |
 | 重复提交策略 | `duplicate_commit_policy` | 同一个 revision 再次到达时：requeue / fork / fork_cancel |

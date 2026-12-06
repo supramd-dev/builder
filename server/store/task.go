@@ -61,6 +61,13 @@ const (
 	// outside. Finished work is never rewritten: only nodes that had not
 	// reached a terminal state are cancelled.
 	StatusCancelled = "cancelled"
+	// StatusIgnored is the status of a stage md-builder.yaml's `only:` filter
+	// kept out of this dispatch (see runner.StageFilter): the node is part of
+	// the graph — its cell says why it is not running — but it is never
+	// queued. It is terminal, and like cancelled it is not a verdict on the
+	// code: the stage was never meant to run here. A stage behind an ignored
+	// one is skipped, the cascade an upstream failure already causes.
+	StatusIgnored = "ignored"
 )
 
 // Task trigger sources: what dispatched the graph. Webhook (0) is the
@@ -178,7 +185,7 @@ func TaskKindVirtual(kind string) bool {
 func TaskStatusTerminal(status string) bool {
 	return status == StatusPassed || status == StatusFailed ||
 		status == StatusTimeout || status == StatusSkipped ||
-		status == StatusCancelled
+		status == StatusCancelled || status == StatusIgnored
 }
 
 // ValidateTaskKind reports whether kind is a known task kind.
@@ -240,6 +247,11 @@ type TaskNode struct {
 	Task      *Task
 	Deps      []int64
 	ParentKey string
+	// Ignored, when non-empty, is why the dispatcher's stage filters kept this
+	// node out (md-builder.yaml's `only:`): the node is stored in status
+	// ignored, no attempt is opened for it, and the stages behind it are
+	// skipped with that reason. Empty means a normal node.
+	Ignored string
 }
 
 // UpsertTaskGraph persists one dispatch's graph: the root row (created when
@@ -367,6 +379,16 @@ func (s *Store) UpsertTaskGraph(root *Task, nodes []TaskNode) ([]*Task, error) {
 			if in.Virtual {
 				in.Config = "{}"
 			}
+			// A stage the yaml's filters kept out of this dispatch is stored in
+			// status ignored with the reason: it is part of the graph (the
+			// matrix cell and the task page read it) but never queued, and no
+			// attempt is opened for it (see beginAttemptsTx).
+			if nodes[i].Ignored != "" {
+				now := time.Now()
+				in.Status = StatusIgnored
+				in.Summary = nodes[i].Ignored
+				in.StartedAt, in.FinishedAt = &now, &now
+			}
 			if err := tx.Save(in).Error; err != nil {
 				return err
 			}
@@ -438,8 +460,17 @@ func (s *Store) UpsertTaskGraph(root *Task, nodes []TaskNode) ([]*Task, error) {
 
 		// Every real node opens its attempt here (see BeginAttempt): the run
 		// exists before the stage starts so the cell and the run page are live
-		// from dispatch time on.
+		// from dispatch time on. Ignored nodes are the exception — they were
+		// never meant to run.
 		if _, err := beginAttemptsTx(tx, stored); err != nil {
+			return err
+		}
+		// An ignored stage blocks whatever stands behind it, exactly as a
+		// failure would: a unit test behind an ignored build has nothing to
+		// test. The dependents are skipped with the filter's reason, in the
+		// same transaction, so no reader sees an ignored node whose dependents
+		// are still queued.
+		if err := skipBehindIgnoredTx(tx, root.ID, stored); err != nil {
 			return err
 		}
 		return rollupTx(tx, root.ID)
@@ -568,12 +599,43 @@ func retireGhostAttemptsTx(tx *gorm.DB, rootID int64, closeRunning bool) error {
 	return nil
 }
 
+// skipBehindIgnoredTx marks every pending node of rootID that (transitively)
+// depends on an ignored node as skipped, carrying that node's reason. It is
+// the same cascade a failed stage triggers (blockedTx / skipTasksTx), with the
+// ignored node as the origin: the stages behind it can never run, and leaving
+// them queued would hold the graph open for ever. The virtual regression
+// container is not skipped directly — it is derived from its cases, which are.
+func skipBehindIgnoredTx(tx *gorm.DB, rootID int64, nodes []*Task) error {
+	origins := map[int64]string{}
+	for i := range nodes {
+		if nodes[i].Status == StatusIgnored {
+			origins[nodes[i].ID] = nodes[i].Summary
+		}
+	}
+	if len(origins) == 0 {
+		return nil
+	}
+	skipped, err := blockedTx(tx, rootID, origins)
+	if err != nil {
+		return err
+	}
+	if len(skipped) == 0 {
+		return nil
+	}
+	return skipTasksTx(tx, skipped)
+}
+
 // beginAttemptsTx opens one attempt per real node (see BeginAttempt) and
-// returns the created runs, aligned with nodes.
+// returns the created runs, aligned with nodes. A node stored in status
+// ignored gets no attempt: it was never meant to run in this dispatch, so it
+// has nothing to report and no run page of its own.
 func beginAttemptsTx(tx *gorm.DB, nodes []*Task) ([]TestRun, error) {
 	runs := make([]TestRun, len(nodes))
 	for i := range nodes {
 		n := nodes[i]
+		if n.Status == StatusIgnored {
+			continue
+		}
 		attempt, err := nextAttemptTx(tx, n)
 		if err != nil {
 			return nil, err
@@ -1187,9 +1249,10 @@ func rollupChildren(kind string, kids []*Task) virtualRollup {
 		out.Summary = "no " + noun
 		return out
 	}
-	var failedNames, timeoutNames, cancelledNames []string
+	var failedNames, timeoutNames, cancelledNames, ignoredNames []string
+	var sharedIgnoredReason string
 	runningKids, pendingKids, skippedKids := 0, 0, 0
-	failedKids, timeoutKids, cancelledKids := 0, 0, 0
+	failedKids, timeoutKids, cancelledKids, ignoredKids := 0, 0, 0, 0
 	for _, kid := range kids {
 		if kid.Virtual {
 			out.Total += kid.Total
@@ -1203,9 +1266,10 @@ func rollupChildren(kind string, kids []*Task) virtualRollup {
 				out.Passed++
 			case StatusFailed, StatusTimeout:
 				out.Failed++
-			case StatusSkipped, StatusCancelled:
-				// Both ended without running to a verdict; cancelled has no
-				// tally of its own (the status word carries it).
+			case StatusSkipped, StatusCancelled, StatusIgnored:
+				// All three ended without running to a verdict; cancelled and
+				// ignored have no tally of their own (the status word carries
+				// it).
 				out.Skipped++
 			}
 		}
@@ -1225,6 +1289,17 @@ func rollupChildren(kind string, kids []*Task) virtualRollup {
 			cancelledNames = append(cancelledNames, kid.Name)
 		case StatusSkipped:
 			skippedKids++
+		case StatusIgnored:
+			ignoredKids++
+			ignoredNames = append(ignoredNames, kid.Name)
+			// The children of a container share the dispatch, so their filter
+			// reasons are normally the same sentence: the container shows it
+			// rather than a list of names that all say nothing about why.
+			if sharedIgnoredReason == "" {
+				sharedIgnoredReason = kid.Summary
+			} else if sharedIgnoredReason != kid.Summary {
+				sharedIgnoredReason = "-" // differ: fall back to the name list
+			}
 		}
 		out.StartedAt = earlierTime(out.StartedAt, kid.StartedAt)
 		out.FinishedAt = laterTime(out.FinishedAt, kid.FinishedAt)
@@ -1259,6 +1334,19 @@ func rollupChildren(kind string, kids []*Task) virtualRollup {
 		out.Status = StatusCancelled
 		out.Summary = fmt.Sprintf("%d/%d %s passed; cancelled: %s",
 			out.Passed, out.Total, noun, nameList(cancelledNames))
+	case ignoredKids > 0 && skippedKids == 0:
+		// Every child that could run was filtered out: the container says so
+		// instead of reading skipped, which would blame an upstream failure.
+		out.Status = StatusIgnored
+		summary := fmt.Sprintf("%d/%d %s ignored", ignoredKids, out.Total, noun)
+		if sharedIgnoredReason != "" && sharedIgnoredReason != "-" {
+			// The filter's own sentence is what the reader needs; the names
+			// only when the children disagree (which a shared filter cannot
+			// produce, but a mixed hand-written graph could).
+			out.Summary = summary + ": " + sharedIgnoredReason
+			break
+		}
+		out.Summary = summary + " (filtered for this dispatch): " + nameList(ignoredNames)
 	case skippedKids > 0:
 		out.Status = StatusSkipped
 		out.Summary = fmt.Sprintf("%d/%d %s skipped (upstream failure)",

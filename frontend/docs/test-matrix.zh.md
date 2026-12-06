@@ -92,8 +92,8 @@ matrix:
 | matrix[].variables           | 否       | 该条目各阶段的额外变量,合并到 defaults.variables 之上 —— 模板值(见[变量](#变量))。 |
 | matrix[].build               | 否       | 构建阶段(见下)。                                                   |
 | matrix[].unit                | 否       | 单元测试阶段:至少有 command;可选 description、workdir、timeout、artifacts、window。 |
-| matrix[].performance         | 否       | 性能测试阶段:至少有 command;可选 description、workdir、timeout、artifacts、window。 |
-| matrix[].regression          | 否       | 回归测试选择:use / disable 引用预设;可选整个阶段的 description。  |
+| matrix[].performance         | 否       | 性能测试阶段:至少有 command;可选 description、workdir、timeout、artifacts、window、only。 |
+| matrix[].regression          | 否       | 回归测试选择:use / disable 引用预设;可选整个阶段的 description 与 only(阶段过滤)。 |
 | unit.command                 | 是(每阶段) | shell 命令,或命令列表(见命令列表)。                       |
 | unit.description             | 否       | 阶段的人类可读标签:显示在其运行详情页,且每次触发运行时都会存入数据库(描述可能随 yaml 变更)。 |
 | unit.workdir                 | 否       | 命令的运行目录(见工作目录)。                                       |
@@ -106,6 +106,7 @@ matrix:
 | performance.timeout          | 否       | 覆盖默认值的阶段超时 —— 性能测试常常是一个条目里最耗时的阶段。  |
 | build.window / unit.window / performance.window / regression.window | 否 | 该阶段允许**启动**的每日时间段,例如 `"22:00-06:00"`(见[调度时间段](#调度时间段))。 |
 | presets.\<name\>.window    | 否       | 同上,作用于单个回归用例;条目级 regression.window 是它所选用例的默认值。 |
+| build.only / unit.only / performance.only / regression.only | 否 | 该阶段对哪些事件、哪些分支运行,例如 `only: {push: {branches: [master, develop]}}`(见[阶段过滤](#阶段过滤only))。不写 = 每次派发都跑。 |
 | regression.description       | 否       | 整个回归阶段(容器节点)的人类可读标签;每个用例另带自己预设的 description。 |
 
 构建阶段是一条 shell 命令 —— 或者像测试阶段一样是命令列表(没有内置的
@@ -463,6 +464,92 @@ yaml 在读取时就会校验:写错的时刻(`"22:00"`)、零长度区间
 (`"nighttime"`)都会让派发失败并指出出错字段,而不是悄悄让阶段变成
 随时可跑。
 
+## 阶段过滤(`only:`)
+
+时间段说的是**什么时候**能跑;`only:` 说的是**对哪些事件、哪些分支**
+跑:
+
+```yaml
+matrix:
+  - tags: [cpu]
+    build:      { command: "make -j8" }          # 每次派发
+    unit:       { command: "ctest -L unit" }     # 每次派发
+    regression:
+      use: [heat, poisson]
+      only:
+        push:
+          branches: [master, develop]            # 通配模式
+          tags: ["v*"]                           # 推送 tag
+        merge_request:
+          branches: [master]                     # MR 的**目标**分支
+```
+
+回归测试用例最慢,上面这段的意思是「只有在推送到 `master` 或
+`develop`、推送 `v*` tag、以及目标分支是 `master` 的 merge request
+时才跑回归」—— 而 build 和单元测试在每个分支上都照跑。写法沿用
+GitHub Actions:`only:` 按事件分组,所以 push 和 merge_request 可以
+各写各的分支列表。
+
+`only:` 可以用在 `build`、`unit`、`performance` 和 `regression` 上。
+预置(preset)上不允许写:预置是一条命令,不是调度策略 —— 选哪些用例
+用 `use:`/`disable:`,什么时候跑用入口的 `regression.only`。
+
+### 匹配规则
+
+- **不写 `only:`** —— 该阶段每次派发都跑。这也是引入这个字段之前所有
+  yaml 的含义,不会有任何静默变化。
+- **写了哪个事件,就只对那个事件生效。**只写 `merge_request:` 的阶
+  段在 push 时永远不跑;只写 `push:` 的在 merge request 时永远不跑。
+- **事件块里既没有 `branches` 也没有 `tags`** 是解析错误:它只能匹配
+  空,绝不会是作者的本意。
+- **推送 tag 也算 push。**`push.branches` 匹配分支推送,`push.tags`
+  匹配 tag 推送;tag 推送永远不会被分支模式匹配,反之亦然。
+- **merge request 匹配目标分支** —— 代码最终会合进去的那个分支,而
+  不是它来自的功能分支。`merge_request:` 下写 `tags:` 是解析错误。
+- **模式**:字面名字、`*`(任意不含 `/` 的一段)、`**`(任意内容,含
+  `/`)、`?`(一个字符)。必须整个名字匹配,所以 `release` 不匹配
+  `release/1.2`,而 `release/**` 匹配。
+
+| 过滤 | 推到 `master` | 推到 `feature/x` | 推 tag `v1.2` | MR 目标 `master` |
+|---|---|---|---|---|
+| *(不写)* | 跑 | 跑 | 跑 | 跑 |
+| `push: {branches: [master, develop]}` | 跑 | — | — | — |
+| `push: {branches: ["release/**"]}` | — | — | — | — |
+| `push: {tags: ["v*"]}` | — | — | 跑 | — |
+| `merge_request: {branches: [master]}` | — | — | — | 跑 |
+| 上面两块都写 | 跑 | — | 跑 | 跑 |
+
+### 被过滤掉的阶段长什么样
+
+阶段**仍然留在这次派发的任务图里**,但状态是 **`ignored`**(⇢):它永远
+不会被调度,所以没有日志、没有自己的运行,但矩阵单元格和任务页面都会
+显示它 —— 原因在单元格的提示和该阶段那一行里:
+
+> ⇢ ignored — filtered: only push to master, develop; this is a push to
+> feature/x
+
+`ignored` 和 `cancelled` 一样不是对代码的判定:这个阶段本来就不该在这
+次事件里跑。而**被 ignored 挡住的下游阶段是 `skipped`**,不是
+ignored —— 它们本来是要跑的,只是它依赖的那一步没跑 —— 并带着同样的
+原因。给 `build` 加过滤时下游就是这样表现的:build 是 `ignored`,
+unit/performance/regression 是 `skipped`。
+
+`ignored` 阶段没有运行,所以点它的单元格打开的是该阶段的任务页(完整
+原因在那里,图上也把它显示为灰掉的节点)。所有阶段都被 ignored 的提
+交仍然是一次正常派发:每个格子都写着 `ignored`,各自解释自己。
+
+### 手动派发
+
+*Run* 页的「Test yaml matrix」按钮下有一个**遵循 yaml 阶段过滤
+(only:)** 复选框,默认勾选:手动派发相当于「往这个 ref 的分支推一
+次」,所以只给 `master` 的回归在功能分支上会被过滤、在 `master` 上照
+常跑。想全跑就取消勾选 —— 之所以给这个开关,是因为手动启动的一次运行
+最不该出现的意外就是「回归不知道为什么没跑」。
+
+commit id 没有分支,所以按 commit id 派发时不做过滤(短十六进制名字
+也按 commit id 处理)。手填命令的表单(`POST /api/jobs/manual`)完全
+不读 yaml,也就从不参与过滤。
+
 ## 工件文件
 
 阶段命令(unit 或回归预设)可以产出结构化的结果文件 —— 默认是 googletest
@@ -722,6 +809,9 @@ zip 会得到 `404`,而不是一个空归档。
   `regression`(或其预设展开)中的至少一个,且带有 `command`。
 - 每个 `window` 必须是 `"HH:MM-HH:MM"` 形式、时刻为两位数、区间非空且
   起点在终点之前(跨午夜可以)—— 见[写法](#写法)。
+- 每个 `only:` 必须写 `push` 和/或 `merge_request`,每个事件块至少要
+  列出一个非空的 `branches` 或 `tags` 模式;`merge_request` 下写
+  `tags` 会被拒绝,预置上写 `only` 也会被拒绝 —— 见[阶段过滤](#阶段过滤only)。
 - 条目之间不允许重复的标签组合。
 - `build.command` 必填(条目自己的或 `defaults.build` 的)。
 - 未知字段会被拒绝(例如已移除的 `build.generator` / `cmake_flags` /
@@ -786,3 +876,44 @@ MD-BUILDER-SUMMARY: all 8 tests passed, max rel err 3.2e-7
 加阶段日志的最后几行(截断到 500 字符)。对回归用例而言,这行摘要成为
 该用例那条运行的摘要。超时的阶段例外:摘要保留超时的措辞,被杀命令
 临终前的输出只是摘要的尾部,而不是摘要本身。
+
+## 在本机运行矩阵
+
+`md-builder run` 在**当前这台机器上**运行一个矩阵条目 —— 不需要服务端、
+不需要数据库、不需要 SSH、也不做 clone。它是**完全离线**的:不访问任何
+网络、不上报任何结果、除了工件目录之外不留痕迹,因此在没有网络的环境里
+也能用,而其结论就是你看到的输出和写下的文件。在已经放着代码和 yaml 的
+目录里直接启动(即把 clone 视为已完成):
+
+```sh
+md-builder run                        # 询问跑哪个条目,然后运行
+md-builder run -entry cpu,mpi         # 直接指定条目(按 tags)
+md-builder run -list                  # 只列出条目就退出
+md-builder run -stage unit,regression # 只跑这些阶段
+md-builder run -artifacts /tmp/out    # 工件输出目录
+md-builder run -keep-going            # 某个阶段失败后仍运行互不依赖的阶段
+```
+
+| 参数 | 含义 |
+|------|------|
+| `-yaml PATH` | 要读取的文件(默认代码目录下的 `md-builder.yaml`) |
+| `-dir PATH` | 代码目录(默认当前工作目录) |
+| `-entry TAGS` | 条目的 tags(逗号分隔);不写则交互询问 |
+| `-artifacts DIR` | 工件目录,默认代码目录下的 `.md-builder-run/artifacts` |
+| `-stage LIST` | `build`、`unit`、`performance`、`regression`(可写 `perf`) |
+| `-commit SHA` | `MD_COMMIT` 的值(默认取 `git rev-parse HEAD`,非仓库则为空) |
+| `-timeout SECS` | 覆盖所有阶段的超时 |
+| `-keep-going` | 失败阶段的下游不再自动跳过 |
+
+阶段用的是 runner 自己的脚本生成器,因此命令看到的环境与在环境机上一致:
+内置的 `MD_*` 变量(`MD_CODE_DIR` 是代码目录,`MD_TASK_DIR` 是工件目录)、
+条目的 `env` 与 `variables`、上面的工作目录语义,以及每条命令一层的
+`timeout` 包装。任务图的规则也照搬:失败阶段的下游被跳过(并让整个运行
+以非零退出),有条目定义了 build 时测试阶段等待它;唯一的差别是回归用例
+按预设顺序串行执行,而不是像派发的图那样并行 —— 本机跑一次,交错输出
+没有意义。
+
+每个阶段在自己的子目录里(`build/`、`unit/`、`performance/`、
+`regression_case-<名字>/`)写 `output.log` 和 yaml 里 `artifacts` 列出的
+文件(从该阶段的工作目录复制出来)。找不到工件文件只是在日志里记一句,
+不算失败 —— 与 runner 的规则一致。

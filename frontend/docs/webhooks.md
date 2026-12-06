@@ -62,8 +62,12 @@ that repository (matched by path), dispatching kicks in automatically:
    `graphsCancelled`: the earlier graphs of that revision this event
    dropped under the `fork_cancel` policy, and 0 under the other two. A
    graph that had already finished, or that an earlier event had already
-   dropped, is not counted — the number says what this event did. The
-   response is for the caller (GitLab's webhook log); the same message is
+   dropped, is not counted — the number says what this event did.
+   `stagesFiltered` appears when the yaml's `only:` blocks kept stages out
+   of this event (a regression limited to `master`/`develop` on a push to
+   another branch — see [Stage filters](#/docs/test-matrix)); those stages
+   are in the graph in status `ignored`. The response is for the caller
+   (GitLab's webhook log); the same message is
    stored on the commit row, so the dashboard explains the commit's empty
    columns long after the response is gone — see below.
 

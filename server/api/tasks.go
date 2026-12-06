@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"md-builder/server/runner"
 	"md-builder/server/store"
 
 	"gorm.io/gorm"
@@ -50,35 +52,40 @@ type subTaskJSON struct {
 // plus, for a root, its node list (the graph view). Every node's own task
 // detail carries the attempts of the test it stands for.
 type taskDetailJSON struct {
-	ID            int64             `json:"id"`
-	RootID        int64             `json:"rootId"`
-	ParentID      int64             `json:"parentId,omitempty"`
-	Kind          string            `json:"kind"`
-	NodeKey       string            `json:"nodeKey"`
-	Name          string            `json:"name"`
-	Description   string            `json:"description,omitempty"`
-	Virtual       bool              `json:"virtual,omitempty"`
-	Retired       bool              `json:"retired,omitempty"`
-	Status        string            `json:"status"`
-	Summary       string            `json:"summary,omitempty"`
-	Error         string            `json:"error,omitempty"`
-	Window        string            `json:"window,omitempty"` // scheduling window of this node ("" = any time)
-	Total         int               `json:"total"`
-	Passed        int               `json:"passed"`
-	Failed        int               `json:"failed"`
-	Skipped       int               `json:"skipped"`
-	Attempts      int               `json:"attempts"` // dispatches: for a real task, its attempt count
-	CommitID      int64             `json:"commitId"`
-	EnvironmentID int64             `json:"environmentId"`
-	Tags          string            `json:"tags"`
-	Trigger       int               `json:"trigger"` // 0 = webhook, 1 = manual, 2 = manual-yaml
-	StartedAt     string            `json:"startedAt"`
-	FinishedAt    string            `json:"finishedAt"`
-	Runs          []runJSON         `json:"runs,omitempty"`         // real tasks: every attempt, newest first
-	SubTasks      []subTaskJSON     `json:"subTasks,omitempty"`     // roots: the current nodes
-	RetiredTasks  []subTaskJSON     `json:"retiredTasks,omitempty"` // roots: nodes a later dispatch dropped
-	Commit        *commitJSON       `json:"commit,omitempty"`
-	Environment   *dashboardEnvJSON `json:"environment,omitempty"`
+	ID            int64     `json:"id"`
+	RootID        int64     `json:"rootId"`
+	ParentID      int64     `json:"parentId,omitempty"`
+	Kind          string    `json:"kind"`
+	NodeKey       string    `json:"nodeKey"`
+	Name          string    `json:"name"`
+	Description   string    `json:"description,omitempty"`
+	Virtual       bool      `json:"virtual,omitempty"`
+	Retired       bool      `json:"retired,omitempty"`
+	Status        string    `json:"status"`
+	Summary       string    `json:"summary,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	Window        string    `json:"window,omitempty"` // scheduling window of this node ("" = any time)
+	Total         int       `json:"total"`
+	Passed        int       `json:"passed"`
+	Failed        int       `json:"failed"`
+	Skipped       int       `json:"skipped"`
+	Attempts      int       `json:"attempts"` // dispatches: for a real task, its attempt count
+	CommitID      int64     `json:"commitId"`
+	EnvironmentID int64     `json:"environmentId"`
+	Tags          string    `json:"tags"`
+	Trigger       int       `json:"trigger"` // 0 = webhook, 1 = manual, 2 = manual-yaml
+	StartedAt     string    `json:"startedAt"`
+	FinishedAt    string    `json:"finishedAt"`
+	Runs          []runJSON `json:"runs,omitempty"` // real tasks: every attempt, newest first
+	// FilteredStages names the stages the md-builder.yaml stage filters kept
+	// out of this dispatch (roots only): a stage that is missing because it is
+	// scheduled for other events or branches, as opposed to one the entry does
+	// not define at all.
+	FilteredStages []runner.StageNote `json:"filteredStages,omitempty"`
+	SubTasks       []subTaskJSON      `json:"subTasks,omitempty"`     // roots: the current nodes
+	RetiredTasks   []subTaskJSON      `json:"retiredTasks,omitempty"` // roots: nodes a later dispatch dropped
+	Commit         *commitJSON        `json:"commit,omitempty"`
+	Environment    *dashboardEnvJSON  `json:"environment,omitempty"`
 }
 
 // handleTaskItem routes /api/tasks/{id} and its sub-resources: /log,
@@ -290,8 +297,24 @@ func (s *Server) taskDetail(w http.ResponseWriter, id int64) {
 		for i := range retired {
 			detail.RetiredTasks = append(detail.RetiredTasks, toSubTaskJSON(&retired[i], runOf(runs, retired[i].ID)))
 		}
+		detail.FilteredStages = filteredStagesOf(task)
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// filteredStagesOf decodes the stage notes a dispatch stored on its root
+// snapshot (see runner.RootConfig). They are absent for a root written before
+// the filters existed, and for every manual dispatch: both simply render
+// nothing.
+func filteredStagesOf(task *store.Task) []runner.StageNote {
+	if task == nil || task.Kind != store.TaskKindRoot || task.Config == "" {
+		return nil
+	}
+	var cfg runner.RootConfig
+	if err := json.Unmarshal([]byte(task.Config), &cfg); err != nil {
+		return nil
+	}
+	return cfg.Filtered
 }
 
 // taskRuns handles GET /api/tasks/{id}/runs: the task's attempts, newest

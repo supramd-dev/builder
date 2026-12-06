@@ -162,12 +162,14 @@ func (s *Server) triggerJobs(w http.ResponseWriter, r *http.Request) {
 			"error":          d.Err.Error(),
 			"jobsCreated":    d.TasksCreated,
 			"entriesSkipped": d.EntriesSkipped,
+			"stagesFiltered": d.StagesFiltered,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jobsCreated":    d.TasksCreated,
 		"entriesSkipped": d.EntriesSkipped,
+		"stagesFiltered": d.StagesFiltered,
 	})
 }
 
@@ -280,6 +282,12 @@ func (s *Server) triggerManual(w http.ResponseWriter, r *http.Request, user *sto
 // flow a webhook push takes, started by hand.
 type manualYAMLInput struct {
 	Ref string `json:"ref"`
+	// ApplyFilters judges this run against the md-builder.yaml stage filters
+	// (only: push/merge_request + branches), as if it were a push to the ref's
+	// branch. Off by default: an operator asking for a run by hand most often
+	// wants everything, and a silent "the regression did not run" is the one
+	// outcome this checkbox exists to prevent.
+	ApplyFilters bool `json:"applyFilters"`
 }
 
 // triggerManualYAML handles POST /api/jobs/manual-yaml — resolve the ref,
@@ -297,7 +305,7 @@ func (s *Server) triggerManualYAML(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 
-	commit, res := s.Runner.DispatchForRef(r.Context(), in.Ref)
+	commit, res := s.Runner.DispatchForRef(r.Context(), in.Ref, in.ApplyFilters)
 	resp := map[string]any{
 		"commitId":       commit.ID,
 		"commitSha":      commit.SHA,
@@ -307,6 +315,11 @@ func (s *Server) triggerManualYAML(w http.ResponseWriter, r *http.Request, user 
 		// Non-zero only under the fork-cancel policy: the graphs of the earlier
 		// recordings of this ref that this dispatch dropped.
 		"graphsCancelled": res.Cancelled,
+		// Stages the yaml's filters kept out, and whether the filters were asked
+		// for at all: a run that reported filtersApplied and still dispatched
+		// everything says the entry's filters did not apply to this event.
+		"stagesFiltered": res.StagesFiltered,
+		"filtersApplied": res.FiltersApplied,
 	}
 	if res.Err != nil {
 		resp["dispatchError"] = res.Err.Error()

@@ -44,7 +44,11 @@ how repeated triggers are recorded.
   dispatched exactly like a push: same graphs keyed by
   (commit, environment), so re-triggering the same ref requeues them
   with fresh snapshots (picking up yaml or environment-tag changes)
-  instead of adding matrix rows. Graphs are marked `trigger: 2`.
+  instead of adding matrix rows. Graphs are marked `trigger: 2`. The
+  **Respect the yaml's stage filters** checkbox judges the run as a push
+  to the ref's branch, so `only:` blocks apply as they would for that
+  push; unchecked, every stage the entry defines runs (see
+  [Test matrix → Stage filters](#/docs/test-matrix)).
 - **Manual dispatch** (the **Run command** page's *Manual test* tab, or
   `POST /api/jobs/manual`, see
   [Dashboard & API](#/docs/dashboard)): a user-configured test — no YAML,
@@ -188,6 +192,14 @@ root (test <sha> on <environment>)   # virtual: the whole pipeline
   in the site timezone and enforced only here — one place, the claim — so
   no other path can start a stage early (see
   [Test matrix → Scheduling windows](#/docs/test-matrix)).
+- A stage whose yaml **`only:` filter** does not cover the dispatch's
+  event/branch is a node in status **`ignored`**: it is never queued and
+  gets no attempt, but the graph and the matrix keep it, carrying the
+  reason. The stages behind it are `skipped` (they *would* have run), so a
+  filtered build leaves unit/performance/regression skipped rather than
+  pointing them at a tree nobody built. The cascade happens inside the
+  dispatch transaction, exactly as a failure's does (see
+  [Test matrix → Stage filters](#/docs/test-matrix)).
 
 ## Per sub-task
 

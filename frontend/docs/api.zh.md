@@ -21,7 +21,7 @@ git 推送一行**,最新在前,**每个测试环境一列**(站点级 —— �
 尝试;点击打开这次尝试的运行详情:逐用例结果(名称、状态、错误值、
 简短备注)、runner 写下的一段式摘要、日志与工件。状态词表整体沿用
 任务词表 —— `pending`、`running`、`passed`、`failed`、`timeout`、
-`skipped` ——
+`skipped`、`cancelled`、`ignored` ——
 因此上游失败(或自身被上报为 `skipped`)的阶段读作 `skipped`(原因在
 摘要里,日志中还有一行 `skipped: <原因>`),超出 yaml 给它的超时而被
 杀掉的阶段读作 `timeout`(摘要和日志写明这个时限,它后面的阶段照常按
@@ -382,7 +382,8 @@ POST /api/jobs/manual
 ```
 POST /api/jobs/manual-yaml
 {
-  "ref": "main"   // 分支、tag、短/完整 SHA;留空 = HEAD
+  "ref": "main",       // 分支、tag、短/完整 SHA;留空 = HEAD
+  "applyFilters": true // 按「推送该 ref 的分支」来套用阶段过滤
 }
 ```
 
@@ -393,10 +394,19 @@ ref 被解析(与手动派发相同的 `git ls-remote`)后,提交行**完全按 
 ```
 {
   "commitId": 7, "commitSha": "abc123…", "commitCreated": true,
-  "jobsCreated": 2, "entriesSkipped": 0, "graphsCancelled": 0
+  "jobsCreated": 2, "entriesSkipped": 0, "graphsCancelled": 0,
+  "stagesFiltered": 1, "filtersApplied": true
 }
 ```
 
+- `applyFilters` 按 yaml 的阶段过滤(`only:` 块,见[阶段过滤](#/docs/test-matrix))
+  判定这次运行,就像它是往该 ref 分支的一次推送:只给 `master`/`develop`
+  的回归在 `feature/x` 上会被滤掉,在 `master` 上照常跑。Run 页上的复选
+  框控制它,**默认勾选**。不勾选则入口定义的每个阶段都跑。
+- 响应里的 `filtersApplied` 表示过滤究竟有没有参与判定:commit id 没有
+  分支,此时不做过滤,该字段为 `false`。`stagesFiltered` 是被滤掉的阶
+  段数 —— 这些节点仍留在图里,状态为 `ignored`(见
+  [阶段过滤](#/docs/test-matrix))。
 - 图标记 `trigger: 2`(手动 yaml)。默认的 `requeue` 策略下,重复触发
   同一 ref 会**复用同一批**图(按 commit+environment 定位)并以最新快照
   重建 —— yaml 或环境标签的修改会被采纳,矩阵不会多出新行;在
@@ -487,9 +497,9 @@ POST /api/setup
 | GET    | `/api/test-artifacts/{id}/raw`  | 单个 artifact 用于查看:HTML 作为沙箱页面,文本按文本 |
 | POST   | `/api/jobs`                     | 手动重新派发某提交的任务图(webhook 方式,读取 YAML) |
 | POST   | `/api/jobs/manual`              | 派发自定义测试(仓库、ref、阶段命令、环境;无需 YAML) |
-| POST   | `/api/jobs/manual-yaml`         | 派发某 ref 上的 md-builder.yaml 矩阵(按需执行的 webhook 流程) |
+| POST   | `/api/jobs/manual-yaml`         | 派发某 ref 上的 md-builder.yaml 矩阵(按需执行的 webhook 流程;`applyFilters` 遵循 yaml 阶段过滤) |
 | GET    | `/api/jobs`                     | 最近的任务图(`?limit=`;监控;旧 job 形状)    |
-| GET    | `/api/tasks/{id}`               | 单个任务;root 附带节点列表(当前 + 已退休)与提交/环境上下文 |
+| GET    | `/api/tasks/{id}`               | 单个任务;root 附带节点列表(当前 + 已退休)、被 yaml 过滤掉的阶段(`filteredStages`)与提交/环境上下文 |
 | GET    | `/api/tasks/{id}/runs`          | 该任务的各次尝试,最新在前(一次尝试一个运行) |
 | GET    | `/api/tasks/{id}/log?after=<seq>&attempt=<n>` | 给定序号之后的任务日志块(增量,实时跟随)   |
 | GET    | `/api/tasks/{id}/log/download?attempt=<n>` | 该次尝试的完整日志,以 `text/plain` 文件附件返回(`Content-Disposition`) |

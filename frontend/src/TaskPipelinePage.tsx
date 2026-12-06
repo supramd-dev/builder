@@ -6,6 +6,7 @@ import {
   getTask,
   isTerminalStatus,
   taskArtifactsZipUrl,
+  type FilteredStage,
   type TaskDetail,
   type TaskNode,
 } from './api'
@@ -258,6 +259,9 @@ export default function TaskPipelinePage() {
             run of its own — selecting it lists the cases, each with its own
             run.
           </p>
+          {root.filteredStages && root.filteredStages.length > 0 && (
+            <FilteredStages stages={root.filteredStages} />
+          )}
           <PipelineSection
             subs={subs}
             retired={retired}
@@ -463,6 +467,27 @@ function GraphCanvas({
           )
         })}
       </div>
+    </div>
+  )
+}
+
+// FilteredStages lists the stages md-builder.yaml's `only:` blocks kept out of
+// this dispatch. The nodes are in the graph (status ignored) and their own rows
+// carry the reason as a tooltip; this is the summary above them, so a graph
+// with several filtered stages explains itself in one place.
+function FilteredStages({ stages }: { stages: FilteredStage[] }) {
+  return (
+    <div className="task-filtered">
+      <span className="task-filtered-head">
+        Ignored — filtered by <code>only:</code> for this dispatch:
+      </span>
+      <ul>
+        {stages.map((s) => (
+          <li key={s.stage}>
+            <strong>{s.stage}</strong> — {s.reason}
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

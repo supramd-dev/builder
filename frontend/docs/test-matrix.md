@@ -95,9 +95,9 @@ matrix:
 | matrix[].env                 | no       | Extra environment variables exported for all stages — literal values. |
 | matrix[].variables           | no       | Extra variables for this entry's stages, merged over defaults.variables — template values (see [Variables](#variables)). |
 | matrix[].build               | no       | Build stage (see below).                                            |
-| matrix[].unit                | no       | Unit test stage: at least command; optional description, workdir, timeout, artifacts, window. |
-| matrix[].performance         | no       | Performance test stage: at least command; optional description, workdir, timeout, artifacts, window. |
-| matrix[].regression          | no       | Regression selection: use and/or disable referencing presets; optional description of the stage as a whole. |
+| matrix[].unit                | no       | Unit test stage: at least command; optional description, workdir, timeout, artifacts, window, only. |
+| matrix[].performance         | no       | Performance test stage: at least command; optional description, workdir, timeout, artifacts, window, only. |
+| matrix[].regression          | no       | Regression selection: use and/or disable referencing presets; optional description and only (the stage's filter) for the stage as a whole. |
 | unit.command                 | yes (per stage) | Shell command, or a list of commands (see Command lists).    |
 | unit.description             | no       | Human-readable label of the stage, shown on its run detail page and stored with every triggered run. |
 | unit.workdir                 | no       | Directory the command runs in (see Working directories).            |
@@ -110,6 +110,7 @@ matrix:
 | performance.timeout          | no       | Stage timeout overriding defaults — a benchmark is often the longest stage of an entry. |
 | build.window / unit.window / performance.window / regression.window | no | Daily interval this stage may **start** in, e.g. `"22:00-06:00"` (see [Scheduling windows](#scheduling-windows)). |
 | presets.\<name\>.window    | no       | Same, for one regression case; an entry-level regression.window is the default for the cases it selects. |
+| build.only / unit.only / performance.only / regression.only | no | Which events and branches the stage runs for, e.g. `only: {push: {branches: [master, develop]}}` (see [Stage filters](#stage-filters)). Absent = every dispatch. |
 | regression.description       | no       | Human-readable label of the regression stage as a whole (the container node); each case carries its preset's own description. |
 
 The build stage is one shell command — or a list of them, like the
@@ -510,6 +511,100 @@ one-digit hour (`"6:00-7:00"`) or junk (`"nighttime"`) fails the dispatch
 with the offending field named, rather than quietly leaving the stage
 runnable at any hour.
 
+## Stage filters
+
+A window says *when* a stage may run; `only:` says *for which events and
+branches*:
+
+```yaml
+matrix:
+  - tags: [cpu]
+    build:      { command: "make -j8" }          # every dispatch
+    unit:       { command: "ctest -L unit" }     # every dispatch
+    regression:
+      use: [heat, poisson]
+      only:
+        push:
+          branches: [master, develop]            # glob patterns
+          tags: ["v*"]                           # pushes of a tag
+        merge_request:
+          branches: [master]                     # the MR's TARGET branch
+```
+
+The regression suite is the slow one, so this reads "run it for a push to
+`master` or `develop`, for a push of a `v*` tag, and for a merge request
+that targets `master`" — while the build and the unit tests keep running
+on every branch. The shape follows GitHub Actions: the filter is per
+event, so push and merge request can name different branch lists.
+
+`only:` is available on `build`, `unit`, `performance` and `regression`.
+On a preset it is refused: a preset is a command, not a schedule — use
+`use:`/`disable:` to select cases and the entry's `regression.only` to
+schedule them.
+
+### How a filter is matched
+
+- **No `only:`** — the stage runs for every dispatch. That is what every
+  yaml written before the field existed means, so nothing changes
+  silently.
+- **Naming one event runs that event only.** A `merge_request:` block
+  alone never runs the stage on a push, and a `push:` block alone never
+  runs it on a merge request.
+- **An event block with no `branches`/`tags`** is a parse error: it could
+  only ever match nothing, which is never what was meant.
+- **A tag push is a push.** `push.branches` matches a branch push,
+  `push.tags` a tag push; a tag push never matches a branch pattern and a
+  branch push never matches a tag pattern.
+- **A merge request matches its target branch** — where the code would
+  land, not the feature branch it comes from. `tags:` under
+  `merge_request` is a parse error.
+- **Patterns**: a literal name, `*` (any run without `/`), `**` (any run,
+  `/` included), `?` (one character). The whole name must match, so
+  `release` does not match `release/1.2` — `release/**` does.
+
+| Filter | Push to `master` | Push to `feature/x` | Push of tag `v1.2` | MR into `master` |
+|---|---|---|---|---|
+| *(none)* | runs | runs | runs | runs |
+| `push: {branches: [master, develop]}` | runs | — | — | — |
+| `push: {branches: ["release/**"]}` | — | — | — | — |
+| `push: {tags: ["v*"]}` | — | — | runs | — |
+| `merge_request: {branches: [master]}` | — | — | — | runs |
+| both blocks above | runs | — | runs | runs |
+
+### What a filtered stage looks like
+
+The stage stays in that dispatch's task graph, in its own status:
+**`ignored`** (⇢). It never runs and is never queued, so it has no log and
+no run of its own, but the matrix cell and the task page both show it —
+the reason is in the cell's tooltip and in the stage's row:
+
+> ⇢ ignored — filtered: only push to master, develop; this is a push to
+> feature/x
+
+`ignored` is not a verdict on the code, like `cancelled`: the stage was
+never meant to run for this event. A **stage behind an ignored one is
+`skipped`** instead of ignored — it *would* have run, the stage it needs
+did not — and it carries the same reason. That is how a filter on `build`
+takes unit, performance and regression along: they read `skipped`, the
+build reads `ignored`.
+
+An `ignored` stage has no run, so its cell opens the stage's task page
+instead of a run (the reason is there in full, and the graph shows the
+stage greyed out). A commit whose every stage is ignored is a normal
+dispatch: the cells say `ignored` and each explains itself.
+
+### Manual dispatches
+
+The *Run* page's "Test yaml matrix" button has a **Respect the yaml's
+stage filters** checkbox, on by default: a manual run is a stand-in for a
+push to the ref's branch, so a `master`-only regression stays out on a
+feature branch and runs on `master`. Uncheck it to run every stage
+regardless — the checkbox is there because "the regression did not run"
+is the one outcome a hand-started run should never explain silently.
+A commit id names no branch, so nothing is filtered for one either
+(a short hex name is treated as a commit id). The hand-typed command form
+(`POST /api/jobs/manual`) never filters: it does not read the yaml.
+
 ## Artifact files
 
 A stage command (unit or a regression preset) may produce structured
@@ -808,6 +903,10 @@ a `404`, a backend failure a `502`.
 - Every `window` must be `"HH:MM-HH:MM"` with two-digit clocks, a
   non-empty interval and a start before its end (wrap over midnight is
   fine) — see [Spelling](#spelling).
+- Every `only:` block must name `push` and/or `merge_request`, and each
+  event block must list at least one non-empty `branches` or `tags`
+  pattern; `tags` is refused under `merge_request` and `only` is refused
+  on a preset — see [Stage filters](#stage-filters).
 - Duplicate tag sets across entries are rejected.
 - `build.command` is required (the entry's own or `defaults.build`).
 - Unknown fields are rejected (e.g. the removed `build.generator` /
@@ -887,3 +986,47 @@ log (truncated to 500 characters). For a regression case the summary
 line becomes that case's run summary. A timed-out stage keeps the
 timeout's wording instead: what a killed command printed on its way out is
 the tail of the summary, not the summary itself.
+
+## Running the matrix locally
+
+`md-builder run` runs one matrix entry **on the machine it is started on** —
+no server, no database, no SSH, no clone. It is **offline**: it contacts
+nothing, reports nothing, and leaves no trace outside its artifact directory,
+so it works with no network and its outcome is exactly what it prints and
+writes. Start it in a directory that already holds the code and the yaml (the
+clone is taken as done):
+
+```sh
+md-builder run                        # asks which entry, then runs it
+md-builder run -entry cpu,mpi         # a named entry (its tags), no prompt
+md-builder run -list                  # list the entries and exit
+md-builder run -stage unit,regression # only these stages
+md-builder run -artifacts /tmp/out    # where the artifacts go
+md-builder run -keep-going            # run independent stages after a failure
+```
+
+| Flag | Meaning |
+|------|---------|
+| `-yaml PATH` | the file to read (default `md-builder.yaml` in the code dir) |
+| `-dir PATH` | the code directory (default: the working directory) |
+| `-entry TAGS` | the entry's tags, comma separated; omitted = ask |
+| `-artifacts DIR` | default `.md-builder-run/artifacts` under the code dir |
+| `-stage LIST` | `build`, `unit`, `performance`, `regression` (`perf` works too) |
+| `-commit SHA` | `MD_COMMIT` (default: `git rev-parse HEAD`, empty without a repo) |
+| `-timeout SECS` | override every stage timeout |
+| `-keep-going` | don't skip the stages behind a failed one |
+
+Stages run through the runner's own script generator, so a command sees what
+it would see on an environment: the built-in `MD_*` variables (`MD_CODE_DIR`
+is the code directory, `MD_TASK_DIR` the artifact directory), the entry's
+`env` and `variables`, the workdir semantics above and one `timeout` wrapper
+per command. The graph's rules carry over: a stage behind a failed one is
+skipped (and the run exits non-zero), `build` gates the test stages when the
+entry has one, and the regression cases run in preset order — the one
+deliberate difference from a dispatched graph, which runs them in parallel.
+
+Each stage writes to its own directory under the artifact directory —
+`build/`, `unit/`, `performance/`, `regression_case-<name>/` — holding its
+command output in `output.log` plus every file the yaml lists under
+`artifacts`, copied out of the stage's workdir. A missing artifact file is a
+note in the log, not a failure: the same rule the runner applies.

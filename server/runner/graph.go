@@ -63,7 +63,13 @@ type GraphTask struct {
 	// Window is the stage's scheduling window as the yaml spells it ("" =
 	// any time). It rides on the node row rather than in Config so the
 	// scheduler reads it straight off the claimed candidate.
-	Window    string
+	Window string
+	// Ignored, when set, is why the stage does not run in this dispatch: the
+	// yaml's `only:` filter does not cover it (see filter.go). The node is
+	// still part of the graph — the dashboard cell has to say why it is not
+	// running instead of looking like a stage the entry does not define — it
+	// is persisted in status ignored and never queued.
+	Ignored   string
 	Deps      []int64
 	ParentKey string // "" = the root
 }
@@ -75,9 +81,25 @@ type GraphTask struct {
 // virtual regression container: a container's status is derived from its
 // children, so an edge to it could never become ready
 // (store.UpsertTaskGraph rejects both).
-func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
+//
+// in is the event the dispatch came from, and decides which stages the entry's
+// filters keep (see filter.go); nil means "do not filter" — the manual dispatch
+// that types its own commands has no event.
+//
+// A filtered stage is NOT dropped from the graph: it becomes a node in status
+// ignored, carrying the reason, so the matrix cell and the task page can both
+// say why it is not running instead of leaving a "—" that reads like a stage
+// the entry does not define. The returned notes name those stages, for the
+// callers that report a count.
+func BuildTaskGraph(entry *MergedEntry, in *FilterInput) ([]GraphTask, []StageNote, error) {
 	if entry == nil {
-		return nil, fmt.Errorf("no entry config")
+		return nil, nil, fmt.Errorf("no entry config")
+	}
+	decisions := decideStages(entry, in)
+	// ignored maps a stage kind to the reason its filter kept it out.
+	ignored := make(map[string]string, len(decisions.notes))
+	for _, n := range decisions.notes {
+		ignored[n.Stage] = n.Reason
 	}
 
 	var tasks []GraphTask
@@ -105,7 +127,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Env:         entry.Env,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindBuild,
@@ -114,6 +136,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Description: entry.Build.Description,
 			Config:      buildJSON,
 			Window:      entry.Build.Window,
+			Ignored:     ignored[store.TaskKindBuild],
 			Deps:        []int64{store.TaskSubPlaceholderBase + 0},
 		})
 		testDep = store.TaskSubPlaceholderBase + 1 // build
@@ -130,7 +153,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Artifacts:   entry.Unit.Artifacts,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindUnit,
@@ -139,6 +162,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Description: entry.Unit.Description,
 			Config:      cfg,
 			Window:      entry.Unit.Window,
+			Ignored:     ignored[store.TaskKindUnit],
 			Deps:        []int64{testDep},
 		})
 	}
@@ -157,7 +181,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Artifacts:   entry.Performance.Artifacts,
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = append(tasks, GraphTask{
 			Kind:        store.TaskKindPerformance,
@@ -166,6 +190,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			Description: entry.Performance.Description,
 			Config:      cfg,
 			Window:      entry.Performance.Window,
+			Ignored:     ignored[store.TaskKindPerformance],
 			Deps:        []int64{testDep},
 		})
 	}
@@ -184,7 +209,8 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 			// The container never runs, so its window is display only: it
 			// shows the entry's regression.window next to the stage, while
 			// each case carries the window it is actually scheduled by.
-			Window: regressionWindow(entry),
+			Window:  regressionWindow(entry),
+			Ignored: ignored[store.TaskKindRegressionStage],
 		})
 		seen := make(map[string]bool, len(entry.Regression))
 		for i := range entry.Regression {
@@ -194,7 +220,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 				// Two cases with one name would fight over one node key (the
 				// identity a re-dispatch matches on): reject the graph rather
 				// than silently merging them.
-				return nil, fmt.Errorf("md-builder.yaml: duplicate regression case name %q", c.Name)
+				return nil, nil, fmt.Errorf("md-builder.yaml: duplicate regression case name %q", c.Name)
 			}
 			seen[key] = true
 			cfg, err := marshalJSON(CaseStageConfig{
@@ -207,7 +233,7 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 				Artifacts:   c.Artifacts,
 			})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			tasks = append(tasks, GraphTask{
 				Kind:        store.TaskKindRegressionCase,
@@ -216,13 +242,17 @@ func BuildTaskGraph(entry *MergedEntry) ([]GraphTask, error) {
 				Description: c.Description,
 				Config:      cfg,
 				Window:      c.Window,
+				Ignored:     ignored[store.TaskKindRegressionStage],
 				Deps:        []int64{testDep},
 				ParentKey:   RegressionStageKey,
 			})
 		}
 	}
 	if len(tasks) == 1 {
-		return nil, fmt.Errorf("entry defines no stages (unit/performance/regression/build)")
+		// Only the clone is left: the entry defines no stage at all. (Filters
+		// cannot produce this — a filtered stage keeps its node, in status
+		// ignored, precisely so the matrix can show it.)
+		return nil, decisions.notes, fmt.Errorf("entry defines no stages (unit/performance/regression/build)")
 	}
-	return tasks, nil
+	return tasks, decisions.notes, nil
 }

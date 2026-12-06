@@ -194,7 +194,7 @@ func TestDispatchFetchHonoursCallerDeadline(t *testing.T) {
 	defer cancel()
 	done := make(chan DispatchResult, 1)
 	go func() {
-		_, res := svc.DispatchForRef(ctx, "main")
+		_, res := svc.DispatchForRef(ctx, "main", false)
 		done <- res
 	}()
 	select {
@@ -218,7 +218,7 @@ func TestDispatchForRefWithoutRepoRecordsNothing(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	svc := &Service{Store: s}
 
-	commit, res := svc.DispatchForRef(testContext(), "main")
+	commit, res := svc.DispatchForRef(testContext(), "main", false)
 	if res.Err == nil {
 		t.Fatal("dispatch without a code repo must fail")
 	}
@@ -338,7 +338,7 @@ func TestDispatchForRefBoundsRefResolution(t *testing.T) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	}
-	_, res := svc.DispatchForRef(context.Background(), "main")
+	_, res := svc.DispatchForRef(context.Background(), "main", false)
 	if res.Err == nil || !errors.Is(res.Err, context.DeadlineExceeded) {
 		t.Errorf("dispatch error = %v, want the lookup's deadline", res.Err)
 	}

@@ -39,6 +39,10 @@ type EnvConfig struct {
 	// waits, still pending, until the window opens — the window gates the
 	// start, never a stage already running. Read in the site timezone.
 	Window string `yaml:"window,omitempty" json:"window,omitempty"`
+	// Only is the stage filter: which events and branches it runs for (see
+	// filter.go). Nil = every dispatch, the behavior before the field existed.
+	// A stage the filter keeps out is not part of that dispatch's graph at all.
+	Only *StageFilter `yaml:"only,omitempty" json:"only,omitempty"`
 }
 
 // CommandList is a stage command that may be one command or several. The
@@ -222,6 +226,10 @@ type BuildConfig struct {
 	// whole entry — build and everything behind it — out of the machines by
 	// day. Empty = any time.
 	Window string `yaml:"window,omitempty" json:"window,omitempty"`
+	// Only filters the build stage (see filter.go). Filtering the build takes
+	// the stages behind it along: they would otherwise run against a tree
+	// nobody built.
+	Only *StageFilter `yaml:"only,omitempty" json:"only,omitempty"`
 }
 
 // RegressionUse is the matrix entry's regression stanza: it references
@@ -236,6 +244,10 @@ type RegressionUse struct {
 	// wins for that case: the entry-level one is the default for the cases
 	// that do not say. Empty = any time.
 	Window string `yaml:"window,omitempty" json:"window,omitempty"`
+	// Only filters the regression stage as a whole: every selected case runs,
+	// or none does (see filter.go). Selecting which presets run is what
+	// use/disable is for; this is about the schedule.
+	Only *StageFilter `yaml:"only,omitempty" json:"only,omitempty"`
 }
 
 // EntryConfig is one matrix entry, before defaults are merged in.
@@ -299,9 +311,12 @@ type MergedEntry struct {
 	// RegressionDescription is the label of the regression stage as a whole
 	// (the entry's regression.description); each case carries its own
 	// Description from the preset.
-	RegressionDescription string           `json:"regressionDescription,omitempty"`
-	Regression            []RegressionCase `json:"regression,omitempty"`
-	Timeout               int              `json:"timeout"`
+	RegressionDescription string `json:"regressionDescription,omitempty"`
+	// RegressionOnly is the regression stage's filter (see filter.go): every
+	// case runs, or none does.
+	RegressionOnly *StageFilter     `json:"regressionOnly,omitempty"`
+	Regression     []RegressionCase `json:"regression,omitempty"`
+	Timeout        int              `json:"timeout"`
 }
 
 // ParseConfig parses and validates md-builder.yaml. The returned entries are
@@ -328,9 +343,17 @@ func ParseConfig(data []byte) ([]MergedEntry, error) {
 		if err := validateWindow("preset "+name+".window", p.Window); err != nil {
 			return nil, err
 		}
+		if p.Only != nil {
+			return nil, fmt.Errorf("md-builder.yaml: preset %q: only: is not allowed on a preset — "+
+				"a filter decides whether the regression stage runs at all, so it belongs on the "+
+				"matrix entry's regression block", name)
+		}
 	}
 	if raw.Defaults != nil {
 		if err := validateWindows("defaults", raw.Defaults); err != nil {
+			return nil, err
+		}
+		if err := validateFilters("defaults", raw.Defaults); err != nil {
 			return nil, err
 		}
 	}
@@ -352,6 +375,9 @@ func ParseConfig(data []byte) ([]MergedEntry, error) {
 			return nil, fmt.Errorf("md-builder.yaml: matrix entry %d has performance without a command", i+1)
 		}
 		if err := validateWindows(fmt.Sprintf("matrix entry %d", i+1), &entry); err != nil {
+			return nil, err
+		}
+		if err := validateFilters(fmt.Sprintf("matrix entry %d", i+1), &entry); err != nil {
 			return nil, err
 		}
 		if entry.Build.Command.IsEmpty() && (raw.Defaults == nil || raw.Defaults.Build.Command.IsEmpty()) {
@@ -478,6 +504,31 @@ func validateWindows(where string, entry *EntryConfig) error {
 	return nil
 }
 
+// validateFilters checks every stage filter of one entry (or of the defaults
+// block) at parse time, for the same reason validateWindows does: an
+// unreadable filter would otherwise silently mean "run everywhere".
+func validateFilters(where string, entry *EntryConfig) error {
+	if err := entry.Build.Only.validate(where + ": build"); err != nil {
+		return fmt.Errorf("md-builder.yaml: %w", err)
+	}
+	if entry.Unit != nil {
+		if err := entry.Unit.Only.validate(where + ": unit"); err != nil {
+			return fmt.Errorf("md-builder.yaml: %w", err)
+		}
+	}
+	if entry.Performance != nil {
+		if err := entry.Performance.Only.validate(where + ": performance"); err != nil {
+			return fmt.Errorf("md-builder.yaml: %w", err)
+		}
+	}
+	if entry.Regression != nil {
+		if err := entry.Regression.Only.validate(where + ": regression"); err != nil {
+			return fmt.Errorf("md-builder.yaml: %w", err)
+		}
+	}
+	return nil
+}
+
 // validateWindow checks one window field: empty means "any time", anything
 // else must parse as a daily range.
 func validateWindow(where, raw string) error {
@@ -590,6 +641,12 @@ func mergeDefaults(defaults *EntryConfig, presets map[string]*EnvConfig, entry *
 	if m.Unit != nil && m.Unit.Window == "" && defaults != nil && defaults.Unit != nil {
 		m.Unit.Window = defaults.Unit.Window
 	}
+	// A filter merges like the window: the entry's own wins whole (there is no
+	// key-wise merge of two event lists — half of each would be a schedule
+	// nobody wrote).
+	if m.Unit != nil && m.Unit.Only.Empty() && defaults != nil && defaults.Unit != nil {
+		m.Unit.Only = defaults.Unit.Only
+	}
 
 	// The performance stage merges exactly like unit, from defaults.performance.
 	if m.Performance != nil {
@@ -605,6 +662,9 @@ func mergeDefaults(defaults *EntryConfig, presets map[string]*EnvConfig, entry *
 	if m.Performance != nil && m.Performance.Window == "" && defaults != nil && defaults.Performance != nil {
 		m.Performance.Window = defaults.Performance.Window
 	}
+	if m.Performance != nil && m.Performance.Only.Empty() && defaults != nil && defaults.Performance != nil {
+		m.Performance.Only = defaults.Performance.Only
+	}
 
 	var err error
 	m.Regression, err = expandRegression(presets, entry.Regression, defaults, entry)
@@ -613,6 +673,10 @@ func mergeDefaults(defaults *EntryConfig, presets map[string]*EnvConfig, entry *
 	}
 	if entry.Regression != nil {
 		m.RegressionDescription = entry.Regression.Description
+		m.RegressionOnly = entry.Regression.Only
+	}
+	if m.RegressionOnly.Empty() && defaults != nil && defaults.Regression != nil {
+		m.RegressionOnly = defaults.Regression.Only
 	}
 
 	m.Env = map[string]string{}
@@ -663,6 +727,9 @@ func mergeDefaults(defaults *EntryConfig, presets map[string]*EnvConfig, entry *
 		if build.Window == "" {
 			build.Window = defaults.Build.Window
 		}
+		if build.Only.Empty() {
+			build.Only = defaults.Build.Only
+		}
 	}
 	m.Build = build
 	return m, nil
@@ -707,6 +774,12 @@ func resolveStageTimeout(sec int, entry *MergedEntry) int {
 	}
 	return t
 }
+
+// ResolveStageTimeout is the exported form of resolveStageTimeout: a stage's
+// own timeout, else the entry/defaults one, else the package default, capped
+// at the hard maximum. The local `run` subcommand builds its stage list
+// outside this package and needs the same answer the runner gives.
+func ResolveStageTimeout(sec int, entry *MergedEntry) int { return resolveStageTimeout(sec, entry) }
 
 // normalizeTagList trims, lowercases and dedups entry tags.
 func normalizeTagList(tags []string) []string {
