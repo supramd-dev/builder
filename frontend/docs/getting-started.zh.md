@@ -80,6 +80,11 @@ go run ./server -config /etc/md-builder/server.yaml
 `-config` 指定服务端配置文件,也是服务端唯一的命令行参数:监听地址、
 数据库、worker 数量都来自这个文件。`-h` 会列出程序与各个子命令的参数。
 
+这个二进制也能在**不需要服务端**的情况下跑一个矩阵条目:`md-builder run`,
+在已经放着代码和 `md-builder.yaml` 的 checkout 里启动,就地执行该条目的
+各个阶段,而且完全离线 —— 不连服务端、不连数据库、不走 SSH。想在自己的
+机器上复现某个阶段的失败,这是最快的办法;见[命令行 → `run`](#/docs/cli)。
+
 ```yaml
 server:
   addr: 127.0.0.1   # 主机或 主机:端口;留空表示监听所有网卡

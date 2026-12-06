@@ -14,11 +14,25 @@
 // selectors then filter what is already loaded, so switching them does not
 // refetch.
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { getPerformanceHistory, type PerformanceHistory } from './api'
-import { casesWithMetric, metricOptions, tracesFor } from './performance'
+import {
+  analyzePerformance,
+  getPerformanceHistory,
+  getPerformanceSummary,
+  listPerformanceSummaries,
+  performanceSummaryDownloadUrl,
+  type PerformanceHistory,
+  type PerformanceSummaryRef,
+} from './api'
+import {
+  casesWithMetric,
+  metricOptions,
+  parsePerformanceSummary,
+  tracesFor,
+} from './performance'
 import PerformanceChart from './plot/PerformanceChart'
+import { formatTime } from './timezone'
 
 // windows are the range selector: how far back the history is read. The
 // server takes days; 3650 is its maximum and means "everything this site has".
@@ -44,6 +58,14 @@ export default function PerformancePage({ onError }: Props) {
   const [days, setDays] = useState(defaultWindowDays)
   const [environmentId, setEnvironmentId] = useState(0)
   const [metricName, setMetricName] = useState('')
+  // The stored analyses (the site keeps one) and the state of an analyze
+  // request. An uploaded file replaces what the charts draw until the next
+  // load — it is a view of a file, not of the site.
+  const [summaries, setSummaries] = useState<PerformanceSummaryRef[]>([])
+  const [analyzing, setAnalyzing] = useState(false)
+  const [uploaded, setUploaded] = useState<{ name: string; history: PerformanceHistory } | null>(null)
+  const [uploadError, setUploadError] = useState('')
+  const fileInput = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -68,11 +90,84 @@ export default function PerformancePage({ onError }: Props) {
     }
   }, [days, environmentId, onError])
 
-  const options = history ? metricOptions(history) : []
+  // The summaries list is independent of the history window: it says what has
+  // been generated, not what is being charted.
+  useEffect(() => {
+    let cancelled = false
+    listPerformanceSummaries()
+      .then((rows) => {
+        if (!cancelled) setSummaries(rows)
+      })
+      .catch(() => {
+        // A list of summaries is a convenience: failing to read it must not
+        // take the charts down with it.
+        if (!cancelled) setSummaries([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const runAnalyze = useCallback(async () => {
+    if (analyzing) return
+    setAnalyzing(true)
+    try {
+      const res = await analyzePerformance(days, environmentId === 0 ? undefined : environmentId)
+      setSummaries((prev) => [res.summary, ...prev.filter((s) => s.id !== res.summary.id)])
+    } catch (err: unknown) {
+      onError(err instanceof Error ? err.message : 'Failed to analyze the history')
+    } finally {
+      setAnalyzing(false)
+    }
+  }, [analyzing, days, environmentId, onError])
+
+  // onUpload reads a downloaded analysis file and charts it: the same
+  // History shape the live request returns, so an uploaded file needs no
+  // second rendering path.
+  const onUpload = useCallback(
+    async (file: File) => {
+      setUploadError('')
+      try {
+        const text = await file.text()
+        const history = parsePerformanceSummary(text)
+        if (history.points.length === 0) {
+          setUploadError('the file holds no measurements')
+          return
+        }
+        setUploaded({ name: file.name, history })
+        // The metric selector may point at a metric this file does not have:
+        // clear it so the default (the file's first metric) is chosen.
+        setMetricName('')
+      } catch (err: unknown) {
+        setUploadError(err instanceof Error ? err.message : 'the file could not be read')
+      }
+    },
+    [],
+  )
+
+  // onViewSummary charts one stored analysis without downloading it first.
+  const onViewSummary = useCallback(
+    async (ref: PerformanceSummaryRef) => {
+      setUploadError('')
+      try {
+        const history = parsePerformanceSummary(await getPerformanceSummary(ref.id))
+        setUploaded({ name: `summary #${ref.id}`, history })
+        setMetricName('')
+      } catch (err: unknown) {
+        setUploadError(err instanceof Error ? err.message : 'the summary could not be read')
+      }
+    },
+    [],
+  )
+
+  // chartSource is what the charts draw: an uploaded file when there is one,
+  // else the live history.
+  const chartSource = uploaded ? uploaded.history : history
+  const options = chartSource ? metricOptions(chartSource) : []
   // The first option is the default; a chosen metric that the new window no
   // longer has falls back to it rather than rendering an empty page.
   const metric = options.find((o) => o.name === metricName) ?? options[0]
-  const cases = history && metric ? casesWithMetric(history, metric.name) : []
+  const cases = chartSource && metric ? casesWithMetric(chartSource, metric.name) : []
 
   return (
     <div>
@@ -131,6 +226,79 @@ export default function PerformancePage({ onError }: Props) {
             </label>
             {loading ? <span className="text-muted perf-loading">loading…</span> : null}
           </div>
+
+          {/* Analyze: fold the window into one summary file the site keeps and
+              that can be downloaded. It replaces the previous analysis. */}
+          <div className="perf-analyze">
+            <button type="button" className="btn btn-sm" onClick={() => void runAnalyze()} disabled={analyzing}>
+              {analyzing ? 'Analyzing…' : 'Analyze history'}
+            </button>
+            <span className="text-muted">
+              writes one summary file for every case in this window, replaces the previous
+              analysis, and can be downloaded
+            </span>
+            <label className="perf-upload">
+              <input
+                ref={fileInput}
+                type="file"
+                accept="application/json,.json"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  if (f) void onUpload(f)
+                  e.target.value = '' // the same file twice in a row must reload
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => fileInput.current?.click()}
+              >
+                Chart a summary file…
+              </button>
+            </label>
+          </div>
+
+          {uploadError ? <div className="alert alert-danger">{uploadError}</div> : null}
+
+          {uploaded ? (
+            <div className="perf-uploaded">
+              <span className="text-muted">
+                Charting <code>{uploaded.name}</code> — not the live history.
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setUploaded(null)
+                  setMetricName('')
+                }}
+              >
+                Back to the live history
+              </button>
+            </div>
+          ) : null}
+
+          {summaries.length > 0 ? (
+            <div className="perf-summaries">
+              <span className="text-muted">Stored analysis:</span>
+              {summaries.map((s) => (
+                <span key={s.id} className="perf-summary-row">
+                  <span className="text-muted">
+                    {formatTime(s.generatedAt)} · {s.windowDays} days
+                    {s.environment ? ` · ${s.environment}` : ''} · {s.cases} case
+                    {s.cases === 1 ? '' : 's'} · {s.points} point{s.points === 1 ? '' : 's'}
+                  </span>
+                  <button type="button" className="btn btn-sm" onClick={() => void onViewSummary(s)}>
+                    Chart
+                  </button>
+                  <a className="btn btn-sm" href={performanceSummaryDownloadUrl(s.id)}>
+                    Download
+                  </a>
+                </span>
+              ))}
+            </div>
+          ) : null}
 
           {history.truncated ? (
             <div className="alert alert-warning">

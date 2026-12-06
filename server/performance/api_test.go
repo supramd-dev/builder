@@ -25,7 +25,7 @@ func newTestServer(t *testing.T) (*store.Store, *http.ServeMux) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	mux := http.NewServeMux()
-	New(st).Register(mux, api.New(st).AuthMiddleware)
+	New(st, st).Register(mux, api.New(st).AuthMiddleware, nil)
 	return st, mux
 }
 
@@ -117,25 +117,29 @@ type historyResponse struct {
 			Better string `json:"better"`
 		} `json:"metrics"`
 	} `json:"cases"`
-	Points []struct {
-		Case          string    `json:"case"`
-		Metric        string    `json:"metric"`
-		Unit          string    `json:"unit"`
-		Better        string    `json:"better"`
-		EnvironmentID int64     `json:"environmentId"`
-		Environment   string    `json:"environment"`
-		At            time.Time `json:"at"`
-		CommitID      int64     `json:"commitId"`
-		SHA           string    `json:"sha"`
-		Samples       int       `json:"samples"`
-		Value         float64   `json:"value"`
-	} `json:"points"`
+	Points  []historyPointJSON `json:"points"`
 	Ignored []struct {
 		ArtifactID int64  `json:"artifactId"`
 		RunID      int64  `json:"runId"`
 		Name       string `json:"name"`
 		Reason     string `json:"reason"`
 	} `json:"ignored"`
+}
+
+// historyPointJSON mirrors one point of the API response, a named type so a
+// helper can filter a response by metric.
+type historyPointJSON struct {
+	Case          string    `json:"case"`
+	Metric        string    `json:"metric"`
+	Unit          string    `json:"unit"`
+	Better        string    `json:"better"`
+	EnvironmentID int64     `json:"environmentId"`
+	Environment   string    `json:"environment"`
+	At            time.Time `json:"at"`
+	CommitID      int64     `json:"commitId"`
+	SHA           string    `json:"sha"`
+	Samples       int       `json:"samples"`
+	Value         float64   `json:"value"`
 }
 
 func decodeHistory(t *testing.T, rec *httptest.ResponseRecorder) historyResponse {
@@ -174,13 +178,11 @@ func TestHistoryServesAggregatedPoints(t *testing.T) {
 	now := time.Now().UTC()
 	env := seedEnv(t, st, "cpu-node-1")
 	seedRun(t, st, env, "aaaa111", now.AddDate(0, 0, -2), map[string]string{
-		"perf.json": `{"schema":1,"date":"` + now.AddDate(0, 0, -2).Format(time.RFC3339) + `","cases":[
-			{"name":"nvt-1000","metrics":{"throughput":{"value":100,"unit":"step/s"}}}]}`,
+		"perf.json": benchFile(now.AddDate(0, 0, -2), "nvt-1000", "atom_steps/s", 100),
 		"bench.log": "all good\n",
 	})
 	seedRun(t, st, env, "bbbb222", now, map[string]string{
-		"perf.json": `{"schema":1,"date":"` + now.Format(time.RFC3339) + `","cases":[
-			{"name":"nvt-1000","metrics":{"throughput":{"value":150,"unit":"step/s"}}}]}`,
+		"perf.json": benchFile(now, "nvt-1000", "atom_steps/s", 150),
 	})
 
 	out := decodeHistory(t, get(mux, "/api/performance", token))
@@ -189,14 +191,20 @@ func TestHistoryServesAggregatedPoints(t *testing.T) {
 	if len(out.Ignored) != 0 {
 		t.Fatalf("ignored = %+v, want none", out.Ignored)
 	}
-	if len(out.Points) != 2 {
-		t.Fatalf("points = %+v, want 2", out.Points)
+	// Each file yields three metrics (the extra column plus the two time
+	// columns), two commits each.
+	steps := pointsOfJSON(out.Points, "atom_steps/s")
+	if len(steps) != 2 {
+		t.Fatalf("atom_steps/s points = %+v, want 2", steps)
 	}
-	first, second := out.Points[0], out.Points[1]
+	if len(out.Points) != 6 {
+		t.Fatalf("points = %+v, want 3 metrics x 2 commits", out.Points)
+	}
+	first, second := steps[0], steps[1]
 	if first.Value != 100 || second.Value != 150 {
-		t.Fatalf("points are not in chronological order: %+v", out.Points)
+		t.Fatalf("points are not in chronological order: %+v", steps)
 	}
-	if first.Case != "nvt-1000" || first.Metric != "throughput" || first.Unit != "step/s" || first.Better != BetterHigher {
+	if first.Case != "nvt-1000" || first.Metric != "atom_steps/s" || first.Unit != "1" || first.Better != BetterHigher {
 		t.Fatalf("point labels = %+v", first)
 	}
 	if first.Environment != "cpu-node-1" || first.EnvironmentID != env.ID {
@@ -208,8 +216,17 @@ func TestHistoryServesAggregatedPoints(t *testing.T) {
 	if len(out.Environments) != 1 || out.Environments[0].Name != "cpu-node-1" {
 		t.Fatalf("environments = %+v", out.Environments)
 	}
-	if len(out.Cases) != 1 || len(out.Cases[0].Metrics) != 1 || out.Cases[0].Metrics[0].Unit != "step/s" {
+	// Each case carries its extra column plus Google Benchmark's two time
+	// columns, all three in the file's unit or as plain counts.
+	metrics := map[string]string{}
+	for _, m := range out.Cases[0].Metrics {
+		metrics[m.Name] = m.Unit + "/" + m.Better
+	}
+	if len(out.Cases) != 1 || len(metrics) != 3 {
 		t.Fatalf("cases = %+v", out.Cases)
+	}
+	if metrics["atom_steps/s"] != "1/higher" || metrics[MetricRealTime] != "ms/lower" {
+		t.Fatalf("metric labels = %+v", metrics)
 	}
 	if out.Truncated {
 		t.Fatal("truncated on a two-commit history")
@@ -239,19 +256,24 @@ func TestHistoryWindowAndEnvironmentFilter(t *testing.T) {
 	// The window is measured from the commit's arrival, so a commit older than
 	// the requested days is out entirely.
 	out := decodeHistory(t, get(mux, "/api/performance?days=7", token))
-	if len(out.Points) != 1 || out.Points[0].Value != 9 {
+	if steps := pointsOfJSON(out.Points, "throughput"); len(steps) != 1 || steps[0].Value != 9 {
 		t.Fatalf("days=7: points = %+v, want only the recent commit", out.Points)
 	}
 
 	// The environment filter is the id, the way the page's selector sends it.
 	out = decodeHistory(t, get(mux, "/api/performance?environment="+strconv.FormatInt(old.ID, 10), token))
-	if len(out.Points) != 1 || out.Points[0].EnvironmentID != old.ID {
+	if steps := pointsOfJSON(out.Points, "throughput"); len(steps) != 1 || steps[0].EnvironmentID != old.ID {
 		t.Fatalf("environment=%d: points = %+v, want only that environment", old.ID, out.Points)
 	}
-	// Without a filter both are there, in environment-name order.
+	// Without a filter both are there. Points are ordered by metric first, then
+	// environment, so one metric's series is what gets compared.
 	out = decodeHistory(t, get(mux, "/api/performance", token))
-	if len(out.Points) != 2 || out.Points[0].EnvironmentID != recent.ID {
-		t.Fatalf("both environments: points = %+v, want both, name-ordered", out.Points)
+	steps := pointsOfJSON(out.Points, "throughput")
+	if len(steps) != 2 {
+		t.Fatalf("both environments: points = %+v, want both", out.Points)
+	}
+	if steps[0].Environment != "new-node" || steps[1].Environment != "old-node" {
+		t.Fatalf("environments out of name order: %+v", steps)
 	}
 }
 
@@ -283,12 +305,14 @@ func TestHistoryListsBrokenReports(t *testing.T) {
 	now := time.Now().UTC()
 	seedRun(t, st, seedEnv(t, st, "cpu-node-1"), "eeee555", now, map[string]string{
 		"perf.json": report(now, "nvt", "throughput", 42),
-		"typo.json": `{"schema":1,"cases":[]}`,
+		// Claims to be a report (a benchmarks array) and is broken: an entry
+		// with no name.
+		"typo.json": `{"benchmarks":[{"real_time":1}]}`,
 		"notes.txt": "not json at all",
 	})
 
 	out := decodeHistory(t, get(mux, "/api/performance", token))
-	if len(out.Points) != 1 {
+	if steps := pointsOfJSON(out.Points, "throughput"); len(steps) != 1 || steps[0].Value != 42 {
 		t.Fatalf("points = %+v, want the one readable report", out.Points)
 	}
 	if len(out.Ignored) != 1 {
@@ -297,7 +321,7 @@ func TestHistoryListsBrokenReports(t *testing.T) {
 	if out.Ignored[0].Name != "typo.json" || out.Ignored[0].RunID == 0 {
 		t.Fatalf("ignored entry = %+v, want the artifact's name and run", out.Ignored[0])
 	}
-	if !contains(out.Ignored[0].Reason, "date is required") {
+	if !contains(out.Ignored[0].Reason, "has no name") {
 		t.Fatalf("ignored reason = %q", out.Ignored[0].Reason)
 	}
 }

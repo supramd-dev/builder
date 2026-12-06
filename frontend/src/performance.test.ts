@@ -12,6 +12,10 @@ import {
   formatValue,
   metricOf,
   metricOptions,
+  METRIC_CPU_TIME,
+  METRIC_REAL_TIME,
+  parsePerformanceReport,
+  parsePerformanceSummary,
   shortSHA,
   tracesFor,
 } from './performance.ts'
@@ -168,4 +172,129 @@ test('shortSHA keeps the seven-character spelling', () => {
   assert.equal(shortSHA('abcdef0123456789'), 'abcdef0')
   assert.equal(shortSHA('abc'), 'abc')
   assert.equal(shortSHA(''), '')
+})
+
+// --- reading a benchmark report (the run detail page) ---
+
+test('a Google Benchmark report reads into its cases and metrics', () => {
+  const { report, error } = parsePerformanceReport(`{
+    "context": {"date": "2026-11-21T22:41:45+08:00", "host_name": "Mac-mini.local",
+                "library_version": "1.0.0", "library_build_type": "release"},
+    "benchmarks": [
+      {"name": "BM_EamHash/0", "family_index": 0, "repetitions": 1, "threads": 1,
+       "iterations": 200, "label": "force",
+       "real_time": 56.7361062499549, "cpu_time": 56.721363335, "time_unit": "ms",
+       "atom_steps/s": 282007.368103671, "atoms": 16000}
+    ]
+  }`)
+  assert.equal(error, '')
+  assert.ok(report)
+  assert.equal(report.date, '2026-11-21T22:41:45+08:00')
+  assert.equal(report.host, 'Mac-mini.local')
+  assert.equal(report.libraryVersion, '1.0.0')
+  assert.equal(report.cases.length, 1)
+  assert.equal(report.cases[0].name, 'BM_EamHash/0')
+
+  const byName = new Map(report.cases[0].metrics.map((m) => [m.name, m]))
+  // Google Benchmark's time columns become metrics in their declared unit,
+  // lower is better.
+  assert.deepEqual(byName.get(METRIC_REAL_TIME), {
+    name: METRIC_REAL_TIME,
+    value: 56.7361062499549,
+    unit: 'ms',
+    better: 'lower',
+  })
+  assert.equal(byName.get(METRIC_CPU_TIME)?.better, 'lower')
+  // Extra numeric columns are metrics of their own, with no unit to claim.
+  assert.equal(byName.get('atom_steps/s')?.unit, '1')
+  assert.equal(byName.get('atoms')?.value, 16000)
+  // Metadata columns are not measurements.
+  for (const name of ['iterations', 'threads', 'label', 'repetitions', 'family_index']) {
+    assert.equal(byName.has(name), false, `${name} should be metadata`)
+  }
+})
+
+test('an entry with error_occurred is a failure, not a measurement', () => {
+  const { report } = parsePerformanceReport(`{"benchmarks": [
+    {"name": "BM_Ok", "real_time": 1, "time_unit": "ms"},
+    {"name": "BM_Mtp/0", "error_occurred": true,
+     "error_message": "this build has no mlip-2 (MTP) potential"}
+  ]}`)
+  assert.ok(report)
+  assert.equal(report.cases.length, 1)
+  assert.equal(report.cases[0].name, 'BM_Ok')
+  assert.equal(report.failed.length, 1)
+  assert.equal(report.failed[0].name, 'BM_Mtp/0')
+  assert.match(report.failed[0].message, /mlip-2/)
+})
+
+test('a file that is not a report is skipped without an error', () => {
+  for (const text of ['plain log output', '[]', '{"data": [], "layout": {}}', '{"schema": 1}', '42']) {
+    const { report, error } = parsePerformanceReport(text)
+    assert.equal(report, null, text)
+    assert.equal(error, '', `a non-report must not be reported as broken: ${text}`)
+  }
+})
+
+test('a report that is malformed says why', () => {
+  const cases: [string, string][] = [
+    ['{"benchmarks": [3]}', 'is not an object'],
+    ['{"benchmarks": [{"real_time": 1}]}', 'has no name'],
+    ['{"benchmarks": [{"name": "BM_A", "label": "x"}]}', 'no numeric measurement'],
+  ]
+  for (const [text, want] of cases) {
+    const { report, error } = parsePerformanceReport(text)
+    assert.equal(report, null, text)
+    assert.ok(error.includes(want), `${text}: ${error} should mention ${want}`)
+  }
+})
+
+test('repeated entries of one case fold into one case', () => {
+  const { report } = parsePerformanceReport(`{"benchmarks": [
+    {"name": "BM_X/0", "real_time": 10, "time_unit": "ms"},
+    {"name": "BM_X/0", "real_time": 12, "time_unit": "ms"}
+  ]}`)
+  assert.ok(report)
+  assert.equal(report.cases.length, 1)
+  assert.equal(report.cases[0].metrics.length, 1)
+})
+
+// --- reading a generated analysis file (uploaded back into the charts) ---
+
+const summaryFile = `{
+  "schema": 1,
+  "generatedAt": "2026-09-02T00:00:00Z",
+  "window": {"days": 30},
+  "cases": [
+    {"name": "nvt", "metrics": [
+      {"name": "throughput", "unit": "step/s", "better": "higher", "environments": [
+        {"environmentId": 2, "environment": "gpu", "points": [
+          {"at": "2026-09-01T08:00:00Z", "commitId": 10, "sha": "aaa", "value": 100, "samples": 1},
+          {"at": "2026-09-02T08:00:00Z", "commitId": 11, "sha": "bbb", "value": 110, "samples": 2}
+        ]}
+      ]}
+    ]}
+  ]
+}`
+
+test('an analysis file turns into the history the charts draw', () => {
+  const h = parsePerformanceSummary(summaryFile)
+  assert.equal(h.points.length, 2)
+  assert.equal(h.points[1].value, 110)
+  assert.equal(h.points[1].samples, 2)
+  assert.deepEqual(h.environments, [{ id: 2, name: 'gpu' }])
+  assert.equal(h.cases[0].metrics[0].unit, 'step/s')
+  // The points feed the existing chart model unchanged.
+  const traces = tracesFor(h.points, 'nvt', 'throughput')
+  assert.equal(traces.length, 1)
+  assert.equal(traces[0].points.length, 2)
+})
+
+test('an analysis file of an unsupported version is refused by name', () => {
+  assert.throws(() => parsePerformanceSummary('{"schema":2,"cases":[]}'), /schema 2 is not supported/)
+  assert.throws(() => parsePerformanceSummary('not json'), /not JSON/)
+  assert.throws(
+    () => parsePerformanceSummary('{"schema":1,"cases":[{"name":"a","metrics":[{"name":"m","unit":""}]}]}'),
+    /has no unit/,
+  )
 })

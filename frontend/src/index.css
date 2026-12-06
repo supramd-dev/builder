@@ -1943,3 +1943,55 @@ code {
   padding: 0 0.25rem;
   white-space: nowrap;
 }
+
+/* --- Performance: analyze / summaries / upload --- */
+
+.perf-analyze {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+}
+
+/* The upload control renders its own button; the file input stays hidden. */
+.perf-upload {
+  margin-left: auto;
+}
+
+.perf-uploaded,
+.perf-summaries {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin: 0 0 0.75rem;
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid var(--border);
+  background: var(--bg-alt);
+  font-size: 0.8125rem;
+}
+
+.perf-summary-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* The analyze row's explanatory text may run long; let it wrap under the
+   button rather than push the upload control off the row. */
+.perf-analyze > .text-muted {
+  flex: 1 1 20rem;
+}
+
+/* Benchmarks a performance binary reported as errors: they produced no
+   measurement, but they explain a missing case. */
+.perf-failed {
+  font-size: 0.8125rem;
+}
+
+.perf-failed ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.2rem;
+}

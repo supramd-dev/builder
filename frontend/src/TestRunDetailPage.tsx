@@ -14,6 +14,12 @@ import {
   type TestRunDetail,
 } from './api'
 import { formatDuration, parseGTestResults, type GTestCase } from './gtest'
+import {
+  formatValue,
+  parsePerformanceReport,
+  type Better,
+  type Report,
+} from './performance'
 import MessageDialog from './MessageDialog'
 import ArtifactPreviewDialog from './ArtifactPreviewDialog'
 import TaskLogView from './TaskLogView'
@@ -272,6 +278,11 @@ export default function TestRunDetailPage({ onError }: Props) {
       {/* Results files are parsed in the browser (nothing is stored while the
           stage is still executing). */}
       {!inFlight && <ResultsFileSection run={run} onError={onError} />}
+
+      {/* A performance run's series files carry measurement reports; they are
+          parsed in the browser into a case × metric table, the way the unit
+          tests' results files are parsed into their case list above. */}
+      {!inFlight && <PerformanceFileSection run={run} onError={onError} />}
 
       {/* A run with no results file and no per-test counts has nothing else
           to show: say so rather than leaving the page half empty. */}
@@ -562,6 +573,182 @@ function ResultsFileSection({
       )}
     </section>
   )
+}
+
+// PerformanceFileSection fetches every series artifact of a performance run and
+// renders the reports among them as a case × metric table.
+//
+// The parsing runs here for the same reason the unit tests' does: the runner
+// stored the files verbatim and nothing parsed them, so the detail page is where
+// "what did this benchmark measure?" gets answered. A file that is not a report
+// (a log, a plot figure) is skipped silently — a performance stage may store
+// several kinds of file; one that claims to be a report and is malformed is
+// listed with its reason, as the history page lists it.
+function PerformanceFileSection({
+  run,
+  onError,
+}: {
+  run: TestRunDetail
+  onError: (message: string) => void
+}) {
+  const refs = run.artifacts.filter((a) => a.kind === 'series')
+  const [reports, setReports] = useState<{ name: string; report: Report }[]>([])
+  const [broken, setBroken] = useState<{ name: string; reason: string }[]>([])
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    if (refs.length === 0) {
+      setReports([])
+      setBroken([])
+      setLoadError('')
+      return
+    }
+    let cancelled = false
+    Promise.all(
+      refs.map((ref) => getTestArtifact(ref.id).then((a) => ({ name: a.name, content: a.content }))),
+    )
+      .then((files) => {
+        if (cancelled) return
+        const good: { name: string; report: Report }[] = []
+        const bad: { name: string; reason: string }[] = []
+        for (const f of files) {
+          const { report, error } = parsePerformanceReport(f.content)
+          if (report) good.push({ name: f.name, report })
+          else if (error) bad.push({ name: f.name, reason: error })
+        }
+        // A report's date is its identity: the newest file first, so the most
+        // recent measurement is the one at the top of the table.
+        good.sort((a, b) => b.report.date.localeCompare(a.report.date))
+        setReports(good)
+        setBroken(bad)
+        setLoadError('')
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        const msg = err instanceof Error ? err.message : 'Failed to load the performance artifacts'
+        setLoadError(msg)
+        onError(msg)
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refs.map((r) => r.id).join(',')])
+
+  if (refs.length === 0) return null
+
+  return (
+    <section>
+      <h3 className="task-section-title">
+        Benchmark results{' '}
+        <span className="text-muted" style={{ fontWeight: 400 }}>
+          (parsed in the browser from {refs.length} file{refs.length === 1 ? '' : 's'})
+        </span>
+      </h3>
+      {loadError && <div className="alert alert-danger">{loadError}</div>}
+      {broken.length > 0 && (
+        <p className="text-muted">
+          Could not be read as a report:{' '}
+          {broken.map((b, i) => (
+            <span key={b.name}>
+              {i > 0 && '; '}
+              <code>{b.name}</code> — {b.reason}
+            </span>
+          ))}
+          .
+        </p>
+      )}
+      {reports.map((r) => (
+        <div key={r.name} style={{ marginBottom: '1rem' }}>
+          <p className="text-muted" style={{ marginBottom: '0.25rem' }}>
+            <code>{r.name}</code>
+            {r.report.date ? <> · measured {formatTime(r.report.date)}</> : null}
+            {r.report.host ? <> · on {r.report.host}</> : null}
+            {r.report.libraryVersion ? <> · library {r.report.libraryVersion}</> : null}
+          </p>
+          {r.report.cases.length > 0 && <BenchmarkTable report={r.report} />}
+          {r.report.failed.length > 0 && (
+            <details className="perf-failed" open={r.report.cases.length === 0}>
+              <summary className="text-muted">
+                {r.report.failed.length} benchmark{r.report.failed.length === 1 ? '' : 's'} reported an
+                error and produced no measurement
+              </summary>
+              <ul className="text-muted">
+                {r.report.failed.map((f) => (
+                  <li key={f.name}>
+                    <code>{f.name}</code> — {f.message || 'no message'}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      ))}
+      {reports.length === 0 && broken.length === 0 && !loadError && (
+        <p className="text-muted">
+          The series files of this run hold no benchmark report. See{' '}
+          <Link to="/docs/test-matrix">Test matrix → Performance artifacts</Link> for the format.
+        </p>
+      )}
+    </section>
+  )
+}
+
+// BenchmarkTable renders one report: one row per case, one column per metric,
+// each value with its unit and the direction that is good. Benchmarks the
+// binary reported as errors are listed after the table: they measured nothing,
+// but they are why a case is missing.
+function BenchmarkTable({ report }: { report: Report }) {
+  // Every metric of every case, in first-seen order: a report may give
+  // different cases different metrics, and the union is what the table shows.
+  const columns: string[] = []
+  for (const c of report.cases) {
+    for (const m of c.metrics) {
+      if (!columns.includes(m.name)) columns.push(m.name)
+    }
+  }
+  return (
+    <table className="table" style={{ marginBottom: '1rem' }}>
+      <thead>
+        <tr>
+          <th>Case</th>
+          {columns.map((name) => (
+            <th key={name}>
+              {name}
+              {betterOf(report, name) === 'lower' ? ' ↓' : ' ↑'}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {report.cases.map((c) => (
+          <tr key={c.name}>
+            <td>
+              <code>{c.name}</code>
+            </td>
+            {columns.map((name) => {
+              const m = c.metrics.find((x) => x.name === name)
+              return (
+                <td key={name} className={m ? undefined : 'text-muted'}>
+                  {m ? formatValue(m.value, m.unit) : '—'}
+                </td>
+              )
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+// betterOf is the direction any case of the report declared for a metric; the
+// first one that measured it answers, and a metric nobody measured is neutral.
+function betterOf(report: Report, metric: string): Better {
+  for (const c of report.cases) {
+    const m = c.metrics.find((x) => x.name === metric)
+    if (m) return m.better
+  }
+  return 'higher'
 }
 
 // BrowserCaseTable renders the browser-parsed case list (no database rows

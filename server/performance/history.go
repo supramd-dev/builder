@@ -26,6 +26,10 @@ type Loader interface {
 	// GetSiteConfig returns the site configuration, whose CodeRepo scopes the
 	// history to the repository this site tests.
 	GetSiteConfig() (*store.SiteConfig, error)
+	// OwnedEnvironmentCount is how many environments an account owns: the
+	// analyze route's permission test ("may this caller replace the site's
+	// analysis?"), phrased as the one number it needs.
+	OwnedEnvironmentCount(ownerID int64) (int64, error)
 }
 
 const (
@@ -224,6 +228,15 @@ func (s *Service) readOne(ctx context.Context, o store.PerformanceObservation) a
 		return broken(err.Error())
 	}
 
+	// The file's own date is the x axis. A Google Benchmark file always writes
+	// one; when it is missing or unreadable, the commit's arrival time stands
+	// in, so a measurement without a clock still lands on the timeline instead
+	// of vanishing from it.
+	at := report.Date
+	if at.IsZero() {
+		at = o.CommitAt
+	}
+
 	var ms []measurement
 	for _, c := range report.Cases {
 		for _, m := range c.Metrics {
@@ -236,10 +249,17 @@ func (s *Service) readOne(ctx context.Context, o store.PerformanceObservation) a
 				envName:  o.EnvName,
 				commitID: o.CommitID,
 				sha:      o.CommitSHA,
-				at:       report.Date,
+				at:       at,
 				value:    m.Value,
 			})
 		}
+	}
+	// A benchmark the binary reported as an error contributes no point — it
+	// measured nothing — but it is not silent either: the run page and the
+	// history's ignored list are where a broken case has to be visible, and the
+	// log the runner wrote already carries the binary's message.
+	if len(ms) == 0 && len(report.Failed) > 0 {
+		return broken(fmt.Sprintf("%d benchmark(s) failed: %s", len(report.Failed), report.Failed[0].Message))
 	}
 	return artifactResult{ms: ms}
 }

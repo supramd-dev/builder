@@ -683,44 +683,60 @@ plot figure) is ignored.
 
 #### The report format
 
+A report is the **Google Benchmark JSON** file, the one
+`--benchmark_format=json` writes:
+
+```sh
+performance:
+  command: "./bench --benchmark_format=json --benchmark_out=perf.json"
+  artifacts: ["perf.json", "bench.log"]
+```
+
 ```json
 {
-  "schema": 1,
-  "date": "2026-09-01T08:12:44+08:00",
-  "cases": [
+  "context": {
+    "date": "2026-11-21T22:41:45+08:00",
+    "host_name": "Mac-mini.local",
+    "library_version": "1.0.0",
+    "library_build_type": "release",
+    "num_cpus": 10
+  },
+  "benchmarks": [
     {
-      "name": "nvt-1000",
-      "metrics": {
-        "throughput": { "value": 1523.4, "unit": "step/s" },
-        "wall_time":  { "value": 12.4,  "unit": "s", "better": "lower" }
-      }
+      "name": "BM_EamHash/0",
+      "run_name": "BM_EamHash/0",
+      "label": "force",
+      "iterations": 200,
+      "real_time": 56.736,
+      "cpu_time": 56.721,
+      "time_unit": "ms",
+      "atom_steps/s": 282007.37,
+      "atoms": 16000,
+      "ns/day": 1.5228
     }
   ]
 }
 ```
 
-| Field | Required | Meaning |
-|---|---|---|
-| `schema` | yes | Format version, currently `1`. It is also what marks the file as a report: JSON without it is not read at all. |
-| `date` | yes | When the measurement was taken, RFC 3339 with an offset. It is the chart's x axis — it comes from the benchmark, so reruns of the same commit stay distinguishable. |
-| `cases[].name` | yes | The case's stable name; unique within the file. |
-| `metrics` | yes | Non-empty object: metric name → measurement. The name is the metric's identity across commits, so keep it stable. |
-| `metrics.*.value` | yes | A finite number. |
-| `metrics.*.unit` | yes | The unit the value is in — the chart's y axis label. A plain count is `"1"` (SI), a ratio `"ratio"`, a percentage `"%"`. |
-| `metrics.*.better` | no | `"higher"` (the default) or `"lower"`. It labels the axis only; values are never inverted. |
-| unknown fields | — | Ignored, so a newer benchmark can add its own without breaking older pages. |
+How it is read — one translation, applied identically by the server (for the
+history and the analysis) and by the browser (for the run page):
 
-Every metric must be an object: a bare number would carry no unit, and a
-chart cannot label an axis whose unit nobody wrote down. Limits: at most
-200 cases, 50 metrics per case, and 128/64/32 characters for a case name,
-metric name and unit.
+| In the file | Becomes |
+|---|---|
+| `context.date` | the chart's **x axis** — when the benchmark measured, RFC 3339. Without a usable date the commit's arrival time stands in. |
+| `context.host_name`, `library_version`, `library_build_type` | labels shown next to the run's table only. |
+| one `benchmarks[]` entry | one **case**, named by its `name` (falling back to `run_name`). |
+| `real_time` / `cpu_time` | metrics **`time/real`** and **`time/cpu`**, in the file's `time_unit`, **lower is better**. |
+| any other numeric field (`atom_steps/s`, `atoms`, `ns/day`, …) | a metric of the same name, unit `"1"`, higher is better — the file gives no unit, and inventing one would be worse than leaving it out. |
+| `name`, `run_name`, `family_index`, `per_family_instance_index`, `run_type`, `repetitions`, `repetition_index`, `threads`, `iterations`, `label`, `time_unit`, `error_*`, `big_o`, `complexity`, `aggregate_*` | **metadata**, not measurements: plotting "iterations" would say nothing about the code. |
+| an entry with `error_occurred: true` | a **failure** with its `error_message`; it produces no point, and the run page lists it. |
+| two entries of one name (one per repetition) | one case; the first measurement of a metric wins in the report, and the history folds the repeated entry as its own sample. |
 
-A file is read as a report when it is a JSON object carrying a `schema`
-key. If it claims to be a report and is malformed — no `date`, a metric
-without a unit, a duplicate case name — the page lists it under
-"artifacts could not be read as a report" with the reason, rather than
-hiding it. JSON without a `schema` key is not a report and is ignored
-silently.
+A file is read as a report when it is a JSON object carrying a `benchmarks`
+array. If it claims to be a report and is malformed — an entry that is not an
+object, a case with no name, an entry with no numeric field — the page lists it
+under "could not be read as a report" with the reason. JSON without a
+`benchmarks` array is not a report and is ignored silently.
 
 The file name is free — list it under `artifacts:` like any other:
 
@@ -748,6 +764,66 @@ code.
 - The page reads the last 180 days by default; the window, the machine
   and the metric are selector options. A site that configures its code
   repository shows only that repository's history.
+
+#### The run detail page
+
+A performance run's detail page parses its series files **in the
+browser** and renders each report as a case × metric table — the same
+treatment the unit stage's results files get: one row per case, one
+column per metric, each value with its unit, and `↑` / `↓` on the column
+depending on which direction is the good one. A series file that is not
+a report is skipped silently; one that claims to be a report and is
+malformed is listed with its reason. Nothing is stored: the page reads
+the artifacts it already has.
+
+#### Analyzing the history
+
+The **Analyze history** button folds the current window into one
+**summary file** and keeps it on the server (object storage, with a
+metadata row). Unlike the live page, which reads at most a couple of
+thousand artifacts per request, the file is made to be read offline:
+
+```json
+{
+  "schema": 1,
+  "generatedAt": "2026-9-02T00:00:00Z",
+  "window": { "days": 180, "since": "2026-03-06T...", "environmentId": 2 },
+  "cases": [
+    { "name": "nvt-1000",
+      "metrics": [
+        { "name": "throughput", "unit": "step/s", "better": "higher",
+          "environments": [
+            { "environmentId": 2, "environment": "gpu-a100",
+              "points": [ { "at": "...", "commitId": 11, "sha": "abc",
+                            "value": 1523.4, "samples": 2 } ],
+              "stats": { "count": 42, "first": 1400.0, "last": 1523.4,
+                         "min": 1390.1, "max": 1540.9, "median": 1480.2,
+                         "change": 123.4, "changePercent": 8.81 } } ] } ] }
+  ]
+}
+```
+
+- Every case, every metric, **every point** — the full series, not just
+  statistics, so a reader can redraw the history without the artifacts.
+- `stats` is convenience: count, first/last, min/max/median, and the
+  change from the window's first measurement to its last.
+- `ignored` lists the files the analysis could not read, like the live
+  page does.
+
+A new analysis **replaces** the previous one: the site has one current
+summary, not a pile of overlapping windows. Download it first if you
+want to keep a snapshot; the list shows the current file's window, size
+and generation time.
+
+**Chart a summary file** (any downloaded one) uploads it back and draws
+it with the same charts, without reading a single artifact — useful when
+the history is old or the machines are gone. An uploaded file is a view:
+the page says so, and one click returns to the live history.
+
+Regenerating the analysis is limited to **administrators and
+environment owners** — the people already trusted to run tests — because
+it replaces what the whole site sees. Reading the history and charting
+an uploaded file stay open to every signed-in user.
 
 ### Plot artifacts (`*.plot.json` / `*.plotly.json`)
 
@@ -989,44 +1065,13 @@ the tail of the summary, not the summary itself.
 
 ## Running the matrix locally
 
-`md-builder run` runs one matrix entry **on the machine it is started on** —
-no server, no database, no SSH, no clone. It is **offline**: it contacts
-nothing, reports nothing, and leaves no trace outside its artifact directory,
-so it works with no network and its outcome is exactly what it prints and
-writes. Start it in a directory that already holds the code and the yaml (the
-clone is taken as done):
+The matrix can be run without the server: `md-builder run`, started in a
+checkout that already holds the code and the yaml, executes one entry's stages
+on that machine and is fully offline. It is documented with the other
+subcommands in [Command line → `run`](#/docs/cli) — the flags, what a stage
+sees, where the artifacts land, and what it does and does not record.
 
-```sh
-md-builder run                        # asks which entry, then runs it
-md-builder run -entry cpu,mpi         # a named entry (its tags), no prompt
-md-builder run -list                  # list the entries and exit
-md-builder run -stage unit,regression # only these stages
-md-builder run -artifacts /tmp/out    # where the artifacts go
-md-builder run -keep-going            # run independent stages after a failure
-```
-
-| Flag | Meaning |
-|------|---------|
-| `-yaml PATH` | the file to read (default `md-builder.yaml` in the code dir) |
-| `-dir PATH` | the code directory (default: the working directory) |
-| `-entry TAGS` | the entry's tags, comma separated; omitted = ask |
-| `-artifacts DIR` | default `.md-builder-run/artifacts` under the code dir |
-| `-stage LIST` | `build`, `unit`, `performance`, `regression` (`perf` works too) |
-| `-commit SHA` | `MD_COMMIT` (default: `git rev-parse HEAD`, empty without a repo) |
-| `-timeout SECS` | override every stage timeout |
-| `-keep-going` | don't skip the stages behind a failed one |
-
-Stages run through the runner's own script generator, so a command sees what
-it would see on an environment: the built-in `MD_*` variables (`MD_CODE_DIR`
-is the code directory, `MD_TASK_DIR` the artifact directory), the entry's
-`env` and `variables`, the workdir semantics above and one `timeout` wrapper
-per command. The graph's rules carry over: a stage behind a failed one is
-skipped (and the run exits non-zero), `build` gates the test stages when the
-entry has one, and the regression cases run in preset order — the one
-deliberate difference from a dispatched graph, which runs them in parallel.
-
-Each stage writes to its own directory under the artifact directory —
-`build/`, `unit/`, `performance/`, `regression_case-<name>/` — holding its
-command output in `output.log` plus every file the yaml lists under
-`artifacts`, copied out of the stage's workdir. A missing artifact file is a
-note in the log, not a failure: the same rule the runner applies.
+The one thing worth repeating here: a local run **records nothing**. A
+benchmark report it writes stays in its artifact directory and never reaches
+the Performance page's history; the matrix is unchanged. To get a result onto
+the dashboard, let the server run the same entry.

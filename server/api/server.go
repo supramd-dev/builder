@@ -261,11 +261,15 @@ func (s *Server) currentUser(r *http.Request) (*store.User, bool) {
 // AuthMiddleware protects routes that require a logged-in user.
 func (s *Server) AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := s.currentUser(r); !ok {
+		user, ok := s.currentUser(r)
+		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		next(w, r)
+		// The user rides on the context so a handler that only needs "who is
+		// this?" (a module wired from main, like server/performance) can ask
+		// through CallerFrom without a second lookup.
+		next(w, r.WithContext(context.WithValue(r.Context(), userContextKey{}, user)))
 	}
 }
 
@@ -299,6 +303,16 @@ func (s *Server) requireAdmin(next func(http.ResponseWriter, *http.Request, *sto
 func userFromRequest(r *http.Request) *store.User {
 	user, _ := r.Context().Value(userContextKey{}).(*store.User)
 	return user
+}
+
+// CallerFrom is the exported form of userFromRequest, for the modules the
+// server wires up from outside this package (server/performance needs to know
+// who asked before it replaces the site's analysis). It reports whether a
+// signed-in user was found; a request that reaches it through AuthMiddleware
+// always has one, and the bool keeps the module honest about the zero value.
+func (s *Server) CallerFrom(r *http.Request) (*store.User, bool) {
+	user := userFromRequest(r)
+	return user, user != nil
 }
 
 type userContextKey struct{}

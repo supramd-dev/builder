@@ -618,41 +618,59 @@ build 阶段一致:文件**原样**存为 **series 工件**,runner 不读它们 
 
 #### 报告的格式
 
+报告就是 **Google Benchmark 的 JSON** 文件,即 `--benchmark_format=json`
+写出的那种:
+
+```sh
+performance:
+  command: "./bench --benchmark_format=json --benchmark_out=perf.json"
+  artifacts: ["perf.json", "bench.log"]
+```
+
 ```json
 {
-  "schema": 1,
-  "date": "2026-09-01T08:12:44+08:00",
-  "cases": [
+  "context": {
+    "date": "2026-11-21T22:41:45+08:00",
+    "host_name": "Mac-mini.local",
+    "library_version": "1.0.0",
+    "library_build_type": "release",
+    "num_cpus": 10
+  },
+  "benchmarks": [
     {
-      "name": "nvt-1000",
-      "metrics": {
-        "throughput": { "value": 1523.4, "unit": "step/s" },
-        "wall_time":  { "value": 12.4,  "unit": "s", "better": "lower" }
-      }
+      "name": "BM_EamHash/0",
+      "run_name": "BM_EamHash/0",
+      "label": "force",
+      "iterations": 200,
+      "real_time": 56.736,
+      "cpu_time": 56.721,
+      "time_unit": "ms",
+      "atom_steps/s": 282007.37,
+      "atoms": 16000,
+      "ns/day": 1.5228
     }
   ]
 }
 ```
 
-| 字段 | 必填 | 含义 |
-|---|---|---|
-| `schema` | 是 | 格式版本,当前为 `1`。它同时是"这是一个报告"的标记:没有它的 JSON 根本不会被读。 |
-| `date` | 是 | 测量发生的时间,RFC 3339 带时区偏移。它就是图表的 x 轴 —— 时间来自性能测试自身,所以同一提交重跑也区分得开。 |
-| `cases[].name` | 是 | case 的稳定名字;同一文件内唯一。 |
-| `metrics` | 是 | 非空对象:指标名 → 测量值。指标名是它跨提交的身份,请保持稳定。 |
-| `metrics.*.value` | 是 | 有限数字。 |
-| `metrics.*.unit` | 是 | 数值的单位 —— 即图表 y 轴的标注。纯计数写 `"1"`(SI 习惯),比率写 `"ratio"`,百分比写 `"%"`。 |
-| `metrics.*.better` | 否 | `"higher"`(默认)或 `"lower"`。它只标注坐标轴方向,**不会**把数值取反。 |
-| 未知字段 | — | 忽略:更新的性能测试可以自带新字段而不破坏旧页面。 |
+读取规则 —— 只有一套翻译,服务端(历史与分析)和浏览器(运行详情页)
+完全一致:
 
-每个指标都必须写成对象:裸数字没有单位,而没人写下单位的坐标轴无法
-标注。上限:最多 200 个 case、每个 case 最多 50 个指标,case 名/指标
-名/单位分别不超过 128/64/32 个字符。
+| 文件里 | 变成 |
+|---|---|
+| `context.date` | 图表的 **x 轴** —— 测量发生的时间,RFC 3339。没有可用日期时用提交的入库时间兜底。 |
+| `context.host_name`、`library_version`、`library_build_type` | 只作为运行详情页表格旁的标注。 |
+| `benchmarks[]` 的一项 | 一个 **case**,名字取 `name`(缺省回退 `run_name`)。 |
+| `real_time` / `cpu_time` | 指标 **`time/real`** 与 **`time/cpu`**,单位取文件的 `time_unit`,**越低越好**。 |
+| 其他任何数字字段(`atom_steps/s`、`atoms`、`ns/day` …) | 同名指标,单位 `"1"`,越高越好 —— 文件没给单位,编一个比留空更糟。 |
+| `name`、`run_name`、`family_index`、`per_family_instance_index`、`run_type`、`repetitions`、`repetition_index`、`threads`、`iterations`、`label`、`time_unit`、`error_*`、`big_o`、`complexity`、`aggregate_*` | **元数据**,不是测量值:把 `iterations` 画成性能指标说明不了代码的任何事。 |
+| 带 `error_occurred: true` 的项 | 一次**失败**,带它的 `error_message`;不产生数据点,运行页会列出。 |
+| 同名两项(每次重复一项) | 一个 case;报告内同名指标以先出现的为准,历史聚合会把重复项当作独立样本。 |
 
-文件里带 `schema` 键的 JSON 对象才会被当作报告读取。若它自称是报告
-却有毛病 —— 缺 `date`、指标没有单位、case 重名 —— 页面会在"无法作为
-报告读取的工件"里连同原因一并列出,而不是悄悄藏起来。没有 `schema`
-键的 JSON 不是报告,会被静默忽略。
+JSON 对象里带 `benchmarks` 数组才会被当作报告读取。若它自称是报告却
+有毛病 —— 某项不是对象、case 没有名字、某项没有任何数字字段 —— 页面
+会在"无法作为报告读取的工件"里连同原因一并列出。没有 `benchmarks`
+数组的 JSON 不是报告,会被静默忽略。
 
 文件名随意,像其他工件一样列在 `artifacts:` 下:
 
@@ -677,6 +695,59 @@ performance:
   的偏差通常说明机器被占用了,而不是代码变了。
 - 页面默认读取最近 180 天;时间范围、机器、指标都是选择器选项。站点
   配置了代码仓库时,只显示该仓库的历史。
+
+#### 运行详情页
+
+性能运行的详情页会在**浏览器里**解析它的 series 文件,把每份报告渲染
+成一张 case × 指标 表 —— 与单元测试的结果文件同样的处理方式:每个
+case 一行、每个指标一列,值后面带单位,列头带 `↑` / `↓` 表示哪个方向
+更好。不是报告的 series 文件被静默跳过;声称是报告却格式有错的会在页
+面上列出并给出原因。这里不存任何东西:页面读的就是已有的工件。
+
+#### 分析历史
+
+页面上的 **Analyze history** 按钮把当前时间窗口折叠成**一份汇总文
+件**,保存在服务端(对象存储 + 一行元数据)。与实时页面不同 —— 后者
+每个请求最多读两千个工件 —— 这份文件是为离线阅读准备的:
+
+```json
+{
+  "schema": 1,
+  "generatedAt": "2026-09-02T00:00:00Z",
+  "window": { "days": 180, "since": "2026-03-06T...", "environmentId": 2 },
+  "cases": [
+    { "name": "nvt-1000",
+      "metrics": [
+        { "name": "throughput", "unit": "step/s", "better": "higher",
+          "environments": [
+            { "environmentId": 2, "environment": "gpu-a100",
+              "points": [ { "at": "...", "commitId": 11, "sha": "abc",
+                            "value": 1523.4, "samples": 2 } ],
+              "stats": { "count": 42, "first": 1400.0, "last": 1523.4,
+                         "min": 1390.1, "max": 1540.9, "median": 1480.2,
+                         "change": 123.4, "changePercent": 8.81 } } ] } ] }
+  ]
+}
+```
+
+- 每个 case、每个指标、**每个点** —— 保留完整序列而不只是统计量,读
+  者不需要原始工件也能重画历史。
+- `stats` 只是方便阅读:数量、首末值、min/max/中位数,以及窗口内从第
+  一次测量到最后一次测量的变化。
+- `ignored` 列出这次分析读不了的文件,与实时页面一致。
+
+新的分析会**替换**上一份:站点只保留一份“当前的”汇总,而不是一堆互相
+重叠的窗口。想留快照就先下载;列表会显示当前文件的窗口、大小和生成
+时间。
+
+**Chart a summary file**(上传任意一份下载下来的汇总文件)会把它读回
+来用同一套图表画出来,完全不碰工件 —— 历史很旧、机器已经不在了的时
+候尤其有用。上传的文件只是一种视图:页面会说明这一点,一次点击就能回
+到实时历史。
+
+重新生成分析仅限**管理员和环境属主** —— 也就是已经被信任可以跑测试的
+人,因为它替换的是整个站点看到的那一份。读取历史和上传文件画图对所有
+已登录用户开放。
 
 ### 绘图工件(`*.plot.json` / `*.plotly.json`)
 
@@ -879,41 +950,11 @@ MD-BUILDER-SUMMARY: all 8 tests passed, max rel err 3.2e-7
 
 ## 在本机运行矩阵
 
-`md-builder run` 在**当前这台机器上**运行一个矩阵条目 —— 不需要服务端、
-不需要数据库、不需要 SSH、也不做 clone。它是**完全离线**的:不访问任何
-网络、不上报任何结果、除了工件目录之外不留痕迹,因此在没有网络的环境里
-也能用,而其结论就是你看到的输出和写下的文件。在已经放着代码和 yaml 的
-目录里直接启动(即把 clone 视为已完成):
+矩阵可以脱离服务端运行:`md-builder run`,在已经放着代码和 yaml 的
+checkout 里启动,就在那台机器上把一个条目的阶段跑完,完全离线。它与其他
+子命令一起写在[命令行 → `run`](#/docs/cli)里 —— 参数、阶段看到的环境、
+工件落在哪里,以及它记录什么、不记录什么。
 
-```sh
-md-builder run                        # 询问跑哪个条目,然后运行
-md-builder run -entry cpu,mpi         # 直接指定条目(按 tags)
-md-builder run -list                  # 只列出条目就退出
-md-builder run -stage unit,regression # 只跑这些阶段
-md-builder run -artifacts /tmp/out    # 工件输出目录
-md-builder run -keep-going            # 某个阶段失败后仍运行互不依赖的阶段
-```
-
-| 参数 | 含义 |
-|------|------|
-| `-yaml PATH` | 要读取的文件(默认代码目录下的 `md-builder.yaml`) |
-| `-dir PATH` | 代码目录(默认当前工作目录) |
-| `-entry TAGS` | 条目的 tags(逗号分隔);不写则交互询问 |
-| `-artifacts DIR` | 工件目录,默认代码目录下的 `.md-builder-run/artifacts` |
-| `-stage LIST` | `build`、`unit`、`performance`、`regression`(可写 `perf`) |
-| `-commit SHA` | `MD_COMMIT` 的值(默认取 `git rev-parse HEAD`,非仓库则为空) |
-| `-timeout SECS` | 覆盖所有阶段的超时 |
-| `-keep-going` | 失败阶段的下游不再自动跳过 |
-
-阶段用的是 runner 自己的脚本生成器,因此命令看到的环境与在环境机上一致:
-内置的 `MD_*` 变量(`MD_CODE_DIR` 是代码目录,`MD_TASK_DIR` 是工件目录)、
-条目的 `env` 与 `variables`、上面的工作目录语义,以及每条命令一层的
-`timeout` 包装。任务图的规则也照搬:失败阶段的下游被跳过(并让整个运行
-以非零退出),有条目定义了 build 时测试阶段等待它;唯一的差别是回归用例
-按预设顺序串行执行,而不是像派发的图那样并行 —— 本机跑一次,交错输出
-没有意义。
-
-每个阶段在自己的子目录里(`build/`、`unit/`、`performance/`、
-`regression_case-<名字>/`)写 `output.log` 和 yaml 里 `artifacts` 列出的
-文件(从该阶段的工作目录复制出来)。找不到工件文件只是在日志里记一句,
-不算失败 —— 与 runner 的规则一致。
+这里只重复一点:本机运行**什么都不记录**。它写下的性能报告留在自己的工件
+目录里,不会进入 Performance 页面的历史,矩阵也不变。要把结果放到仪表板
+上,就让服务端去跑同一个条目。
